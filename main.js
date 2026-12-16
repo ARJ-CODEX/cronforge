@@ -1,0 +1,192 @@
+'use strict';
+/* CronForge main process. Owner: A.R.J. https://github.com/ARJ-CODEX/cronforge
+   Sandboxed renderer, context isolation, narrow validated IPC, argument-array
+   process execution only, tracked and timed-out children killed on quit. */
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const { createService } = require('./service');
+const core = require('./core');
+
+const HOME = os.homedir();
+const DATA_DIR = process.env.CRONFORGE_DATA_DIR
+  || path.join(process.env.XDG_DATA_HOME || path.join(HOME, '.local', 'share'), 'cronforge');
+const children = new Set();
+let win = null;
+
+function run(cmd, args, { timeoutMs = 15000 } = {}) {
+  return new Promise(resolve => {
+    let out = '', err = '', done = false, child;
+    try {
+      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], shell: false, env: process.env });
+    } catch (e) { return resolve({ code: -1, out, err: String(e && e.message || e) }); }
+    children.add(child);
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, timeoutMs);
+    child.stdout.on('data', d => { if (out.length < 2_000_000) out += d; });
+    child.stderr.on('data', d => { if (err.length < 200_000) err += d; });
+    child.on('error', e => finish(-1, `${e.code || ''} ${e.message || e}`.trim()));
+    child.on('close', code => finish(code == null ? -1 : code));
+    function finish(code, e) {
+      if (done) return; done = true;
+      clearTimeout(timer); children.delete(child);
+      resolve({ code, out, err: e || err });
+    }
+  });
+}
+
+const service = createService({ home: HOME, dataDir: DATA_DIR, run });
+
+function killChildren() {
+  for (const child of [...children]) {
+    try { child.kill('SIGTERM'); } catch { /* already gone */ }
+    setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, 800).unref();
+  }
+  children.clear();
+}
+
+function createWindow() {
+  const smokeWidth = Number(process.env.CRONFORGE_SMOKE_WIDTH) || 0;
+  win = new BrowserWindow({
+    width: smokeWidth || 1180, height: 800, minWidth: 380, minHeight: 560,
+    title: 'CronForge', backgroundColor: '#0a0908',
+    icon: path.join(__dirname, 'icon-512.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+      webSecurity: true, allowRunningInsecureContent: false,
+    },
+  });
+  win.removeMenu();
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url === 'https://github.com/ARJ-CODEX' || url === 'https://github.com/ARJ-CODEX/cronforge') {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) event.preventDefault();
+  });
+  win.loadFile(path.join(__dirname, 'index.html'));
+  const shot = process.env.CRONFORGE_SMOKE_SCREENSHOT;
+  if (shot) {
+    win.webContents.once('did-finish-load', async () => {
+      await new Promise(r => setTimeout(r, 4000));
+      try {
+        const metrics = await win.webContents.executeJavaScript(`(() => {
+          const de = document.documentElement;
+          const overflowX = de.scrollWidth > de.clientWidth + 1;
+          const cards = document.querySelectorAll('.card').length;
+          const title = document.title;
+          const bodyText = document.body.innerText.slice(0, 4000);
+          const first = document.querySelector('.card');
+          const rect = first ? first.getBoundingClientRect() : null;
+          const cs = first ? getComputedStyle(first) : null;
+          return { overflowX, scrollWidth: de.scrollWidth, clientWidth: de.clientWidth, cards, title, bodyText,
+            firstCard: rect ? { x: rect.x, y: rect.y, w: rect.width, h: rect.height } : null,
+            firstCardOpacity: cs ? cs.opacity : null, innerH: window.innerHeight };
+        })()`);
+        let png = Buffer.alloc(0);
+        for (let attempt = 0; attempt < 6 && png.length === 0; attempt++) {
+          win.show(); win.focus();
+          await new Promise(r => setTimeout(r, 600));
+          png = (await win.webContents.capturePage()).toPNG();
+        }
+        await fsp.writeFile(shot, png);
+        await fsp.writeFile(shot + '.json', JSON.stringify(metrics, null, 2));
+      } catch (e) {
+        await fsp.writeFile(shot + '.json', JSON.stringify({ error: String(e) }));
+      }
+      app.quit();
+    });
+  }
+}
+
+function wrap(fn) {
+  return async (_event, payload) => {
+    try { return { ok: true, data: await fn(payload || {}) }; }
+    catch (e) { return { ok: false, error: String(e && e.message || e).slice(0, 1000) }; }
+  };
+}
+function checkObject(v, what) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${what} is malformed.`);
+  return v;
+}
+
+function registerIpc() {
+  ipcMain.handle('cf:snapshot', wrap(async () => service.snapshot()));
+  ipcMain.handle('cf:plan', wrap(async payload => {
+    checkObject(payload, 'Action');
+    if (JSON.stringify(payload).length > 2_100_000) throw new Error('Action is too large.');
+    return service.plan(payload);
+  }));
+  ipcMain.handle('cf:execute', wrap(async payload => {
+    checkObject(payload, 'Confirmation');
+    return service.execute(payload.token);
+  }));
+  ipcMain.handle('cf:logs', wrap(async payload => {
+    checkObject(payload, 'Log request');
+    return service.logs(payload.unitBase);
+  }));
+  ipcMain.handle('cf:export', wrap(async () => service.exportData()));
+  ipcMain.handle('cf:export-file', wrap(async () => {
+    const text = await service.exportData();
+    const result = await dialog.showSaveDialog(win, {
+      title: 'Export CronForge backup',
+      defaultPath: path.join(HOME, 'cronforge-backup.json'),
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePath) return { saved: false };
+    await fsp.writeFile(result.filePath, text, 'utf8');
+    return { saved: true, path: result.filePath };
+  }));
+  ipcMain.handle('cf:import-file', wrap(async () => {
+    const result = await dialog.showOpenDialog(win, {
+      title: 'Import CronForge backup',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePaths.length) return { text: '' };
+    const stat = await fsp.stat(result.filePaths[0]);
+    if (stat.size > 2_000_000) throw new Error('That file is too large to be a CronForge backup (maximum about 2 MB).');
+    return { text: await fsp.readFile(result.filePaths[0], 'utf8') };
+  }));
+  ipcMain.handle('cf:explain', wrap(async payload => {
+    checkObject(payload, 'Schedule');
+    if (payload.type === 'timer') {
+      const v = core.validateOnCalendar(payload.schedule);
+      const next = core.nextOnCalendarRun(v);
+      return { explanation: core.explainOnCalendar(v), nextRun: next ? next.toISOString() : null };
+    }
+    const parsed = core.parseCronExpression(payload.schedule);
+    const next = core.nextCronRun(parsed);
+    return { explanation: core.explainCron(parsed), nextRun: next ? next.toISOString() : null };
+  }));
+  ipcMain.handle('cf:open-github', wrap(async () => {
+    await shell.openExternal('https://github.com/ARJ-CODEX/cronforge');
+    return true;
+  }));
+}
+
+if (process.env.CRONFORGE_SMOKE_SCREENSHOT) app.disableHardwareAcceleration();
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+  });
+  app.whenReady().then(() => {
+    registerIpc();
+    createWindow();
+    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  });
+  app.on('before-quit', killChildren);
+  app.on('window-all-closed', () => { killChildren(); if (process.platform !== 'darwin') app.quit(); });
+  // Safety net: never leave tracked children behind.
+  process.on('exit', () => {
+    for (const child of children) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+  });
+}
