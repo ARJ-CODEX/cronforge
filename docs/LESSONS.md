@@ -61,3 +61,63 @@ Date: 2026-12-16. Owner: A.R.J.
   never edited or deleted.
 - DOM/DOW cron semantics follow the standard OR rule and the explanation
   says so explicitly, because it surprises people.
+
+## Back law (2026-12-17)
+
+- **Lesson:** CronForge closed its window with no Stay/Exit question, so a stray
+  close could discard unsaved work or stop a running operation silently, and
+  child-process cleanup on quit was fire-and-forget.
+- **Fix:** the main process intercepts window `close` (`back-law.js`),
+  asks Stay / Exit (stronger wording when the renderer reports unsaved
+  changes or running work, or the main process knows work is running), and
+  after a confirmed Exit runs cleanup and awaits it (SIGTERM, bounded wait,
+  then SIGKILL for survivors) so no zombie/orphaned processes remain.
+  Internal Back/navigation is immediate unless unsaved data or a running
+  operation would be lost. Smoke/simulation runs bypass the prompt.
+- **Reuse:** keep the renderer dirty/running report honest whenever a new
+  editor or long operation is added, and cover the guard with
+  `tests/back-law.test.mjs`.
+
+## Similar-bugs audit (2026-12-17, GameBoostForge patterns)
+
+- **Spawn hang / orphaned grandchildren (present, fixed):** `run()` settled
+  only on `close`, killed only the direct child, and the quit-path SIGKILL
+  escalation was an `unref()`ed timer that could silently never fire.
+  Fix: `proc.js` process-group spawn/kill, settle on `exit` after a drain
+  grace, group SIGKILL on quit. Real-grandchild regression tests added.
+- **CSP inline styles (present, fixed):** six `style="..."` attributes in
+  `app.js` were silently refused by `style-src 'self'`. Moved to stylesheet
+  classes; CSP not weakened. Static test forbids style attributes.
+- **Path guard (present, fixed):** a symlinked `~/.config/systemd/user` (or
+  backup folder) redirected timer writes/deletes outside the allowed root.
+  Fix: create, `realpath`, require the exact expected directory, re-check
+  before every write/delete.
+- **Read-back verification (present, fixed):** crontab installs and timer
+  pairs were never read back, and imported timers' enable results were
+  ignored. Fix: verify the complete crontab text, both unit files, and
+  every imported timer pair plus its enable result; failures are reported,
+  never silent.
+- **Absent / not applicable:** pending-record overwrite (backups use unique
+  random names, plans are random single-use tokens, writes are atomic
+  rename), auto-restore timer (none).
+
+## Visual overflow audit (2026-12-17)
+- **Bugs:** an 8-digit stat count overflowed its stat card at 800px, and
+  the log-timer `<select>` sized itself to its longest option (a long
+  timer name) and overflowed the viewport at 800/1024px.
+- **Fix:** `.stat{min-width:0}`, stat numbers `overflow-wrap:anywhere` +
+  tabular + `clamp()` size, `.toolbar>*{min-width:0}`,
+  `.log-timer-select{min-width:0;max-width:100%}`. Regression harness:
+  `tools/ui-overflow.js` + `tools/ui-overflow-stub.js` (hostile long
+  names/commands/paths, huge counts), every view incl. editor/confirm
+  modals at 800x600/1024x768/1280x800 plus 22px root font; failure
+  screenshots under `desktop-overflow-audit-2026-12-17-shots/cronforge/`.
+
+## Permanent-test audit (2026-12-17, group C)
+
+- **Fingerprint race:** two plans previewed against the same crontab
+  could both pass the fingerprint check before either installed, then
+  overwrite each other. Fix: synchronous main-process execute claim
+  taken before the token is consumed; a refused plan keeps its token
+  (real concurrency regression test with a slow fake crontab install).
+  Run-now output cap (20000 chars) now appends a truncation note.

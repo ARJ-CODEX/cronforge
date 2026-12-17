@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.1
+
+- Back law: closing the CronForge window now asks Stay / Exit first, with
+  stronger wording when unsaved changes or a running operation would be
+  lost. Internal Back/navigation stays immediate unless unsaved data or a
+  running operation is at stake, then it asks with clear options.
+- Confirmed exit runs cleanup and waits for helper processes to end, so
+  no zombie or orphaned processes remain. Saved data/config preserved.
+- Similar-bugs audit fixes (process-group kill, CSP-safe styles,
+  canonical path guards, full read-back verification where applicable).
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
+- Permanent-test audit: execute takes a synchronous claim before token consumption, closing the crontab fingerprint race, and run-now output truncation is noted.
+
 ## 1.0.0 — 2026-12-16
 
 - First release of CronForge by A.R.J (FORGE brand).

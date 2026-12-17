@@ -136,3 +136,22 @@ pre.preview{background:#0d0b09;border:1px solid var(--line);border-radius:12px;p
 }
 body.reduce-motion *,body.reduce-motion *::before,body.reduce-motion *::after{
   animation-duration:.001s!important;transition-duration:.001s!important}
+
+/* CSP-safe layout helpers (style-src 'self' blocks style attributes) */
+.gold-text{color:var(--gold2)}
+.hint-spaced{margin-bottom:16px}
+.log-timer-select{flex:1 1 240px}
+.field-spaced{margin-top:14px}
+
+/* Visual overflow audit 2026-12-17: an 8-digit stat count overflowed its
+   stat card at 800px, and the log-timer <select> sized to its longest
+   option and overflowed the viewport at 800/1024px. Stats wrap with
+   tabular numbers; toolbar controls may shrink below content size. */
+.stat{min-width:0}
+.stat b{overflow-wrap:anywhere;font-variant-numeric:tabular-nums;
+  font-size:clamp(22px,4vw,30px)}
+.toolbar>*{min-width:0}
+.log-timer-select{min-width:0;max-width:100%}
+select,input[type="text"],input[type="search"],textarea{max-width:100%}
+.btn,.badge{overflow-wrap:anywhere;max-width:100%}
+.title-wrap{min-width:min(180px,100%)}

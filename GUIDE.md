@@ -1,5 +1,7 @@
 # CronForge User Guide
 
+Version 1.0.1. Download: https://github.com/ARJ-CODEX/cronforge/releases
+
 CronForge by A.R.J — FORGE scheduler manager for Ubuntu and Linux.
 Official GitHub: https://github.com/ARJ-CODEX — repository: https://github.com/ARJ-CODEX/cronforge
 
@@ -66,3 +68,7 @@ The free version is complete for managing schedules. A Pro and sponsor path is p
 ## Contributor credit
 
 A verified bug reporter may opt in to be credited by chosen display name and GitHub profile as a development contributor. A.R.J remains the owner, and no credit is added without consent and verification. Official GitHub: https://github.com/ARJ-CODEX and https://github.com/ARJ-CODEX/cronforge
+
+## Closing the app and unsaved changes
+
+Closing the CronForge window always asks Stay or Exit first, so the app never closes by accident from its main screen. The question is stronger when there are unsaved changes or work is running, and choosing Stay leaves everything untouched. Closing the schedule editor, pressing Escape, or switching between Cron and Systemd timer with unsaved changes asks whether to discard them or keep editing. Cancelling the exact-change preview returns to the editor with your values intact. After you confirm Exit, CronForge stops its own helper processes and waits for cleanup, so no zombie or orphaned processes are left behind. Your saved data and settings are preserved.

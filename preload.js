@@ -1,6 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('cronForge', {
+  reportExitState: state => { ipcRenderer.invoke('back-law:state', state).catch(() => {}); },
   snapshot: () => ipcRenderer.invoke('cf:snapshot'),
   plan: action => ipcRenderer.invoke('cf:plan', action),
   execute: token => ipcRenderer.invoke('cf:execute', { token }),

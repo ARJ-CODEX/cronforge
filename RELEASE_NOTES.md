@@ -1,3 +1,25 @@
+# CronForge 1.0.1
+
+Back-law release by A.R.J. Native Linux desktop application: AppImage and
+.deb (x64), unsigned; verify downloads against SHA256SUMS.
+
+- Closing the window now asks Stay / Exit first, with stronger wording when
+  unsaved changes or a running operation would be lost.
+- Internal Back/navigation is immediate unless unsaved data or a running
+  operation is at stake, then it asks with clear Keep/Discard options.
+- A confirmed exit runs cleanup and waits for helper processes to end, so
+  no zombie or orphaned processes remain. Saved data and settings are
+  preserved.
+- Similar-bugs audit fixes: helper commands run in their own process
+  group and are group-killed on timeout/quit; inline styles blocked by
+  the strict CSP moved to stylesheet classes; symlinked unit/backup
+  folders are refused; crontab installs, timer pairs, and every imported
+  timer are read back and verified in full.
+
+- Permanent-test audit: execute takes a synchronous claim before token consumption, closing the crontab fingerprint race, and run-now output truncation is noted.
+
+---
+
 # CronForge 1.0.0 — Release Notes
 
 Release date: 2026-12-16. Owner and author: A.R.J. FORGE brand.

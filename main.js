@@ -3,11 +3,12 @@
    Sandboxed renderer, context isolation, narrow validated IPC, argument-array
    process execution only, tracked and timed-out children killed on quit. */
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { installBackLaw, killChildrenAndWait, waitUntil } = require('./back-law');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { runProcess, killTree } = require('./proc');
 const { createService } = require('./service');
 const core = require('./core');
 
@@ -18,35 +19,37 @@ const children = new Set();
 let win = null;
 
 function run(cmd, args, { timeoutMs = 15000 } = {}) {
-  return new Promise(resolve => {
-    let out = '', err = '', done = false, child;
-    try {
-      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], shell: false, env: process.env });
-    } catch (e) { return resolve({ code: -1, out, err: String(e && e.message || e) }); }
-    children.add(child);
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, timeoutMs);
-    child.stdout.on('data', d => { if (out.length < 2_000_000) out += d; });
-    child.stderr.on('data', d => { if (err.length < 200_000) err += d; });
-    child.on('error', e => finish(-1, `${e.code || ''} ${e.message || e}`.trim()));
-    child.on('close', code => finish(code == null ? -1 : code));
-    function finish(code, e) {
-      if (done) return; done = true;
-      clearTimeout(timer); children.delete(child);
-      resolve({ code, out, err: e || err });
-    }
-  });
+  return runProcess(cmd, args, { timeoutMs, children, env: process.env });
 }
 
 const service = createService({ home: HOME, dataDir: DATA_DIR, run });
 
 function killChildren() {
-  for (const child of [...children]) {
-    try { child.kill('SIGTERM'); } catch { /* already gone */ }
-    setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, 800).unref();
-  }
+  /* Quit path: signal whole process groups. The old unref()ed SIGKILL
+     escalation could silently never fire once the app exited, leaving
+     grandchildren orphaned; the back-law cleanup is the graceful path,
+     this final sweep guarantees nothing survives quit. */
+  for (const child of [...children]) killTree(child, 'SIGKILL');
   children.clear();
 }
 
+/* Back law (2026-12-17): closing the window asks Stay / Exit first,
+   with stronger wording while work is running; a confirmed exit runs
+   cleanup and waits for it, leaving no zombie processes. */
+let backLawBusy = 0;
+function backLawTrack(fn) {
+  backLawBusy++;
+  return Promise.resolve().then(fn).finally(() => { backLawBusy--; });
+}
+const backLaw = installBackLaw({
+  app, dialog, ipcMain, appName: 'CronForge',
+  runningDetail: 'A schedule change is being written. Exiting will wait for the write to finish before closing.',
+  getRunning: () => backLawBusy > 0,
+  cleanup: async () => {
+    await waitUntil(() => backLawBusy === 0, 10000);
+        await killChildrenAndWait(children);
+  },
+});
 function createWindow() {
   const smokeWidth = Number(process.env.CRONFORGE_SMOKE_WIDTH) || 0;
   win = new BrowserWindow({
@@ -69,6 +72,7 @@ function createWindow() {
   win.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file://')) event.preventDefault();
   });
+  backLaw.guard(win);
   win.loadFile(path.join(__dirname, 'index.html'));
   const shot = process.env.CRONFORGE_SMOKE_SCREENSHOT;
   if (shot) {
@@ -124,7 +128,7 @@ function registerIpc() {
   }));
   ipcMain.handle('cf:execute', wrap(async payload => {
     checkObject(payload, 'Confirmation');
-    return service.execute(payload.token);
+    return backLawTrack(() => service.execute(payload.token));
   }));
   ipcMain.handle('cf:logs', wrap(async payload => {
     checkObject(payload, 'Log request');
@@ -187,6 +191,6 @@ if (!gotLock) {
   app.on('window-all-closed', () => { killChildren(); if (process.platform !== 'darwin') app.quit(); });
   // Safety net: never leave tracked children behind.
   process.on('exit', () => {
-    for (const child of children) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+    for (const child of children) killTree(child, 'SIGKILL');
   });
 }

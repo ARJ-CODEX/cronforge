@@ -31,8 +31,25 @@ function createService({ home, dataDir, run, now = () => Date.now() }) {
   const backupDir = path.join(dataDir, 'backups');
   const plans = new Map();
 
+  /* Path guard: a symlinked component must not redirect writes outside
+     the one allowed root. Canonicalize with realpath after creating the
+     directory, then require the exact expected location and re-check. */
+  async function assertExactDir(dir, root, rel, label) {
+    await fsp.mkdir(dir, { recursive: true });
+    const realRoot = await fsp.realpath(root);
+    const realDir = await fsp.realpath(dir);
+    if (realDir !== path.join(realRoot, rel)) {
+      throw err(`${label} resolves to ${realDir}, outside its allowed location ` +
+        `${path.join(realRoot, rel)}. CronForge refuses to write through a ` +
+        `symbolic link there; remove the link and try again. Nothing was changed.`);
+    }
+    return realDir;
+  }
+  const guardUnitDir = () => assertExactDir(userUnitDir, home,
+    path.join('.config', 'systemd', 'user'), 'Your systemd user unit folder');
   async function ensureDirs() {
-    await fsp.mkdir(backupDir, { recursive: true });
+    await fsp.mkdir(dataDir, { recursive: true });
+    await assertExactDir(backupDir, dataDir, 'backups', 'The CronForge backup folder');
   }
   async function writeBackup(label, content) {
     await ensureDirs();
@@ -165,6 +182,15 @@ function createService({ home, dataDir, run, now = () => Date.now() }) {
       if (r.code !== 0) throw err(`crontab refused the new schedule list: ${(r.err || r.out || 'unknown error').trim().slice(0, 300)}. Your previous crontab was backed up to ${backup} and no partial change was kept by CronForge.`);
     } finally {
       await fsp.unlink(tmp).catch(() => {});
+    }
+    /* Read-back verification of the complete crontab (every line), so a
+       silent partial install is reported instead of claimed as done. */
+    const back = await readCrontab();
+    const norm = t => String(t || '').replace(/\n*$/, '\n');
+    if (!back.available || norm(back.text) !== norm(newText)) {
+      throw err(`The new crontab could not be verified after installing it. ` +
+        `Your previous crontab was backed up to ${backup}; review the current ` +
+        `schedule list before making more changes.`);
     }
     return backup;
   }
@@ -315,6 +341,7 @@ function createService({ home, dataDir, run, now = () => Date.now() }) {
   }
 
   async function atomicWrite(file, content) {
+    await guardUnitDir();
     await fsp.mkdir(path.dirname(file), { recursive: true });
     const tmp = `${file}.cronforge-tmp-${crypto.randomBytes(4).toString('hex')}`;
     await fsp.writeFile(tmp, content, { encoding: 'utf8', mode: 0o644 });
@@ -326,7 +353,18 @@ function createService({ home, dataDir, run, now = () => Date.now() }) {
   }
 
   /* Execute a previously previewed plan. Token is single-use. */
+  let executeBusy = false;
   async function execute(token) {
+    // Main-process job claim, taken synchronously BEFORE the token is
+    // consumed: two plans previewed against the same crontab fingerprint
+    // must not both pass the fingerprint check and overwrite each other.
+    // A refused second plan keeps its token and can be retried.
+    if (executeBusy) throw err('Another schedule change is already being written. Wait for it to finish, then confirm this preview again.', 'BUSY');
+    executeBusy = true;
+    try { return await executeClaimed(token); }
+    finally { executeBusy = false; }
+  }
+  async function executeClaimed(token) {
     const p = takePlan(token);
     const kind = p.kind;
     if (kind.startsWith('cron-') || kind === 'import') {
@@ -338,7 +376,8 @@ function createService({ home, dataDir, run, now = () => Date.now() }) {
       if (kind === 'cron-run') {
         const r = await run('/bin/sh', ['-c', p.payload.command], { timeoutMs: 60000 });
         return { ok: r.code === 0, message: r.code === 0 ? 'Command finished successfully.' : `Command exited with code ${r.code}.`,
-          output: [r.out, r.err].filter(Boolean).join('\n').slice(0, 20000) || '(no output)' };
+          output: (() => { const full = [r.out, r.err].filter(Boolean).join('\n');
+            return (full.length > 20000 ? full.slice(0, 20000) + '\n[output truncated at 20000 characters]' : full) || '(no output)'; })() };
       }
       const backup = await installCrontab(p.payload.newText, cron.text);
       let extra = '';
@@ -347,10 +386,26 @@ function createService({ home, dataDir, run, now = () => Date.now() }) {
         if (!sysd.available) {
           extra = ` Cron schedules were imported, but ${p.payload.timersToAdd.length} timer(s) were not written because no systemd user session is available.`;
         } else {
+          const importProblems = [];
           for (const t of p.payload.timersToAdd) {
-            await atomicWrite(path.join(userUnitDir, `${t.unitBase}.timer`), core.buildTimerUnit(t));
-            await atomicWrite(path.join(userUnitDir, `${t.unitBase}.service`), core.buildServiceUnit(t));
-            await run('systemctl', ['--user', 'enable', '--now', `${t.unitBase}.timer`], { timeoutMs: 15000 });
+            const timerText = core.buildTimerUnit(t);
+            const serviceText = core.buildServiceUnit(t);
+            await atomicWrite(path.join(userUnitDir, `${t.unitBase}.timer`), timerText);
+            await atomicWrite(path.join(userUnitDir, `${t.unitBase}.service`), serviceText);
+            /* Read back BOTH files of EVERY imported timer, not just the first. */
+            const [backTimer, backService] = await Promise.all([
+              fsp.readFile(path.join(userUnitDir, `${t.unitBase}.timer`), 'utf8').catch(() => null),
+              fsp.readFile(path.join(userUnitDir, `${t.unitBase}.service`), 'utf8').catch(() => null),
+            ]);
+            if (backTimer !== timerText || backService !== serviceText) {
+              importProblems.push(`${t.unitBase} (files could not be verified)`);
+              continue;
+            }
+            const en = await run('systemctl', ['--user', 'enable', '--now', `${t.unitBase}.timer`], { timeoutMs: 15000 });
+            if (en.code !== 0) importProblems.push(`${t.unitBase} (written but enabling failed)`);
+          }
+          if (importProblems.length) {
+            extra += ` Warning: these imported timers need attention: ${importProblems.join(', ')}.`;
           }
           await daemonReload().catch(e => { extra = ` ${e.message}`; });
           extra += ` Imported ${p.payload.timersToAdd.length} timer(s).`;
@@ -372,6 +427,14 @@ function createService({ home, dataDir, run, now = () => Date.now() }) {
         if (curService) await writeBackup(`${unitBase}.service-before`, curService);
         await atomicWrite(timerPath, p.payload.timerText);
         await atomicWrite(servicePath, p.payload.serviceText);
+        const [backTimer, backService] = await Promise.all([
+          fsp.readFile(timerPath, 'utf8').catch(() => null),
+          fsp.readFile(servicePath, 'utf8').catch(() => null),
+        ]);
+        if (backTimer !== p.payload.timerText || backService !== p.payload.serviceText) {
+          throw err('The timer files could not be verified after writing them. ' +
+            'Backups of the previous files were saved first; review the timer before relying on it.');
+        }
         await daemonReload();
         if (p.payload.enableAfter) {
           const r = await run('systemctl', ['--user', 'enable', '--now', `${unitBase}.timer`], { timeoutMs: 15000 });
@@ -383,9 +446,17 @@ function createService({ home, dataDir, run, now = () => Date.now() }) {
       if (kind === 'timer-delete') {
         await writeBackup(`${unitBase}.timer-before-delete`, curTimer);
         if (curService) await writeBackup(`${unitBase}.service-before-delete`, curService);
+        await guardUnitDir();
         await run('systemctl', ['--user', 'disable', '--now', `${unitBase}.timer`], { timeoutMs: 15000 });
         await fsp.unlink(timerPath).catch(() => {});
         await fsp.unlink(servicePath).catch(() => {});
+        const [goneTimer, goneService] = await Promise.all([
+          fsp.lstat(timerPath).catch(() => null),
+          fsp.lstat(servicePath).catch(() => null),
+        ]);
+        if (goneTimer || goneService) {
+          throw err(`The timer files for ${unitBase} could not be removed completely. Backups were saved in ${backupDir}.`);
+        }
         await daemonReload().catch(() => {});
         return { ok: true, message: `Timer ${unitBase} disabled and deleted. Backups were saved in ${backupDir}.` };
       }
