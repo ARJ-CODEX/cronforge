@@ -155,3 +155,8 @@ body.reduce-motion *,body.reduce-motion *::before,body.reduce-motion *::after{
 select,input[type="text"],input[type="search"],textarea{max-width:100%}
 .btn,.badge{overflow-wrap:anywhere;max-width:100%}
 .title-wrap{min-width:min(180px,100%)}
+
+/* Scrollability audit 2026-12-18: the fixed-height drawer had no
+   overflow-y, so nav items below the window height were unreachable
+   (no scroller). Let the drawer scroll internally. */
+#drawer{overflow-y:auto}

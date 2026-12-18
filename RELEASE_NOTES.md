@@ -1,3 +1,29 @@
+# CronForge 1.0.2
+
+Release date: 2026-12-18. Owner and author: A.R.J.
+
+Scrollability fix release. Native Linux desktop application: AppImage and
+.deb (x86_64), **unsigned**; verify downloads against SHA256SUMS before
+installing or running.
+
+- Navigation drawer scroll fix: the fixed-height drawer now scrolls
+  internally (`overflow-y:auto`), so navigation items below the window
+  height are reachable at short window heights and larger font sizes
+  instead of being clipped with no scroller.
+- Assets: `CronForge-1.0.2-linux-x86_64.AppImage`, `CronForge-1.0.2-linux-amd64.deb`, and `SHA256SUMS`.
+- Existing settings and user data are preserved.
+
+## Honest testing status
+
+- Automated test suite: 50 tests, 50 pass, 0 fail (run 2026-12-18 before building).
+- Scroll fix verified in the built app.asar of the packaged build.
+- Real Ubuntu desktop hardware was **not** tested for this build;
+  verification used the automated suite and packaged-file inspection
+  in the build environment. The packages are unsigned (no code-signing
+  certificate).
+
+---
+
 # CronForge 1.0.1
 
 Back-law release by A.R.J. Native Linux desktop application: AppImage and

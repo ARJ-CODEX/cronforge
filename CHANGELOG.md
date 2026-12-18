@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2 — 2026-12-18
+
+- Scrollability fix (2026-12-18 audit): the fixed-height navigation
+  drawer now scrolls internally (`overflow-y:auto`), so navigation
+  items below the window height are reachable at short window heights
+  and larger font sizes instead of being clipped with no scroller.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
 ## 1.0.1
 
 - Back law: closing the CronForge window now asks Stay / Exit first, with
