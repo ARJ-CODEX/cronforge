@@ -13,7 +13,9 @@ test('parses five-field expressions, steps, ranges, lists and names', () => {
   assert.equal(core.parseCronExpression('*/15 9-17 * jan mon-fri').fields[0].values.join(','), '0,15,30,45');
   assert.deepEqual(core.parseCronExpression('0 0 * * 7').fields[4].values, [0]); // 7 = Sunday
   assert.deepEqual(core.parseCronExpression('0,30 1,2 1,15 * *').fields[2].values, [1, 15]);
-  assert.deepEqual(core.parseCronExpression('2/20 * * * *').fields[0].values, [2, 22, 42]);
+  assert.deepEqual(core.parseCronExpression('2-59/20 * * * *').fields[0].values, [2, 22, 42]);
+  // cronie refuses a step on a single start value (2/20).
+  assert.equal(core.isValidCronExpression('2/20 * * * *'), false);
 });
 test('aliases expand and @reboot is special', () => {
   assert.equal(core.parseCronExpression('@daily').expanded, '0 0 * * *');
@@ -173,7 +175,10 @@ test('OnCalendar explanation and next run', () => {
   assert.match(core.explainOnCalendar('Mon *-*-* 09:00:00'), /Monday/);
   const next = core.nextOnCalendarRun('*-*-* 02:30:00', new Date(2026, 11, 16, 10, 0));
   assert.equal(next.getDate(), 17); assert.equal(next.getHours(), 2);
-  assert.equal(core.nextOnCalendarRun('Mon..Fri *-*-* 09:00:00', new Date()), null); // systemd reports it
+  // Weekday ranges are computed exactly (2026-12-16 is a Wednesday).
+  const weekdayNext = core.nextOnCalendarRun('Mon..Fri *-*-* 09:00:00', new Date(2026, 11, 16, 10, 0));
+  assert.equal(weekdayNext.getDay(), 4); // Thursday
+  assert.equal(weekdayNext.getHours(), 9);
 });
 test('parseListTimers extracts timer/service pairs only', () => {
   const rows = core.parseListTimers([

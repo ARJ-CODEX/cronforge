@@ -34,7 +34,13 @@ function parseField(text, spec) {
     if (stepPart !== undefined) {
       if (!/^\d+$/.test(stepPart)) fail(`Invalid step in ${spec.label} field: "${part}".`);
       step = Number(stepPart);
-      if (step < 1 || step > spec.max + 1) fail(`Step out of range in ${spec.label} field: "${part}".`);
+      // cronie accepts steps larger than the range (*/100 = first value
+      // only); a single start value with a step (2/5) is refused by
+      // cronie, so it is refused here instead of failing at install.
+      if (step < 1 || step > 9999) fail(`Step out of range in ${spec.label} field: "${part}".`);
+      if (rangePart !== '*' && !rangePart.includes('-')) {
+        fail(`Invalid step in ${spec.label} field: "${part}". A step needs * or a range, for example */5 or 2-59/5.`);
+      }
     }
     let lo, hi;
     const resolve = (tok) => {
@@ -59,7 +65,10 @@ function parseField(text, spec) {
     for (let v = lo; v <= hi; v += step) values.add(spec.key === 'dayOfWeek' && v === 7 ? 0 : v);
   }
   if (!values.size) fail(`No values in ${spec.label} field.`);
-  return { text, values: [...values].sort((a,b)=>a-b), set: values, restricted };
+  // cronie sets DOM_STAR/DOW_STAR from the field's FIRST character, so
+  // */2 counts as a star for the day-rule combination (AND, not OR).
+  return { text, values: [...values].sort((a,b)=>a-b), set: values, restricted,
+    star: text.startsWith('*') };
 }
 
 /* Parse a 5-field cron expression or a supported @alias. @reboot is special. */
@@ -95,7 +104,11 @@ function describeField(field, spec) {
   if (field.text === '*') return null;
   const label = (v) => spec.key === 'month' ? MONTH_LABEL[v-1]
     : spec.key === 'dayOfWeek' ? DOW_LABEL[v] : String(v);
-  if (/^\*\/(\d+)$/.test(field.text)) return `every ${field.text.slice(2)} ${spec.label}s`;
+  if (/^\*\/(\d+)$/.test(field.text)) {
+    const unit = { minute: 'minutes', hour: 'hours', dayOfMonth: 'days',
+      month: 'months', dayOfWeek: 'days of the week' }[spec.key] || `${spec.label}s`;
+    return field.text === '*/1' ? `every ${unit.replace(/s$/, '')}` : `every ${field.text.slice(2)} ${unit}`;
+  }
   const list = field.values.map(label);
   const joined = list.length > 6 ? `${list.slice(0,6).join(', ')} and ${list.length-6} more`
     : list.length > 1 ? `${list.slice(0,-1).join(', ')} and ${list[list.length-1]}` : list[0];
@@ -120,9 +133,13 @@ function explainCron(expr) {
     when = bits.length ? bits.join(', ') : 'every minute';
   }
   const dayBits = [];
-  if (dom.restricted && dow.restricted) {
+  if (dom.restricted && dow.restricted && !dom.star && !dow.star) {
     // Standard cron OR semantics: either day condition can trigger the job.
     dayBits.push(`${describeField(dom, FIELDS[2])} or ${describeField(dow, FIELDS[4])} (cron runs when either day rule matches)`);
+  } else if (dom.restricted && dow.restricted) {
+    // A day field starting with * (including */2) flips cron to AND:
+    // both day rules must match. Saying OR here promised extra runs.
+    dayBits.push(`${describeField(dom, FIELDS[2])} and ${describeField(dow, FIELDS[4])} (both day rules must match)`);
   } else {
     if (dom.restricted) dayBits.push(describeField(dom, FIELDS[2]));
     if (dow.restricted) dayBits.push(describeField(dow, FIELDS[4]));
@@ -150,15 +167,16 @@ function nextCronRun(expr, from = new Date()) {
   let weekday = start.getDay();
   const daysInMonth = (y, m) => [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28,
     31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m];
-  for (let i = 0; i < 366 * 6; i++) {
+  // 12 years: February 29 can be 8 years away across a non-leap century
+  // year (2096 -> 2104), so a 6-year window wrongly reported no next run.
+  for (let i = 0; i < 366 * 12; i++) {
     if (month.set.has(mon + 1)) {
       const domMatch = dom.set.has(date);
       const dowMatch = dow.set.has(weekday);
-      let dayMatch;
-      if (dom.restricted && dow.restricted) dayMatch = domMatch || dowMatch;
-      else if (dom.restricted) dayMatch = domMatch;
-      else if (dow.restricted) dayMatch = dowMatch;
-      else dayMatch = true;
+      // cronie: OR only when neither day field starts with *; a star
+      // field (including */2) requires BOTH day rules to match.
+      const dayMatch = (dom.star || dow.star)
+        ? (domMatch && dowMatch) : (domMatch || dowMatch);
       if (dayMatch) {
         const earliest = i === 0 ? start.getHours() * 60 + start.getMinutes() : 0;
         for (const t of times) {
@@ -187,7 +205,9 @@ function validateName(name, what = 'Name') {
 function validateDescription(desc) {
   if (desc == null || desc === '') return '';
   if (typeof desc !== 'string' || desc.length > 200) fail('Description is too long (maximum 200 characters).');
-  if (/[\n\r\0;|&$`\\<>]/.test(desc)) fail('Description contains characters that are not allowed here.');
+  // % starts a systemd specifier (%h = home, %n = unit name): a plain
+  // description must never silently expand into something else.
+  if (/[\n\r\0;|&$`\\<>%]/.test(desc)) fail('Description contains characters that are not allowed here (including %, which systemd would expand as a specifier).');
   return desc.trim();
 }
 function validateUnitBase(base) {
@@ -198,7 +218,7 @@ function validateUnitBase(base) {
   return base;
 }
 const DANGEROUS_COMMANDS = [
-  { re: /\brm\s+(-[a-z]*[rf][a-z]*\s+)+(\/(\s|$|\*)|\/(home|etc|usr|var|boot|sys|proc|root)(\/|\s|$|\*)|~(\/|\s|$|\*)|\$HOME(\/|\s|$|\*)|\.(\/|\s|$))/i, why: 'recursive deletion of a root or home path' },
+  { re: /\brm\s+((-[a-z]*[rf][a-z]*|--recursive|--force)\s+|--\s+)+(\/(\s|$|\*)|\/(home|etc|usr|var|boot|sys|proc|root)(\/|\s|$|\*)|~(\/|\s|$|\*)|\$HOME(\/|\s|$|\*)|\.(\/|\s|$))/i, why: 'recursive deletion of a root or home path' },
   { re: /\bmkfs(\.| )/i, why: 'formatting a filesystem' },
   { re: /\bdd\b[^|]*\bof=\/dev\//i, why: 'writing directly to a device' },
   { re: />\s*\/dev\/(sd|nvme|hd|vd)/i, why: 'writing directly to a disk device' },
@@ -214,6 +234,16 @@ function validateCronCommand(command) {
   if (v.length > 2000) fail('Command is too long (maximum 2000 characters).');
   if (/[\n\r\0]/.test(v)) fail('Command must be a single line. New lines would create extra crontab entries and are rejected.');
   if (/^\s*#/.test(v)) fail('Command must not start with #.');
+  // cron rewrites an unescaped % into a newline and feeds the rest of
+  // the line to the command as stdin, so "/bin/date +%Y" would not run
+  // as written. Refuse it and name the escape instead of silently
+  // scheduling a different command.
+  for (let i = 0; i < v.length; i++) {
+    if (v[i] === '\\' && v[i + 1] === '%') { i++; continue; }
+    if (v[i] === '%') {
+      fail('Command contains an unescaped %. In a crontab, % starts a new line and the rest is sent to the command as input, so this would not run as written. Escape each literal percent as \\% (for example /bin/date +\\%Y).');
+    }
+  }
   for (const d of DANGEROUS_COMMANDS) {
     if (d.re.test(v)) fail(`Command rejected for safety: it looks like ${d.why}. CronForge will not schedule that.`);
   }
@@ -226,13 +256,24 @@ function validateExecStart(execStart) {
   const v = execStart.trim();
   if (!v) fail('Program is required. Use an absolute path such as /usr/bin/rsync.');
   if (v.length > 1000) fail('Program line is too long (maximum 1000 characters).');
-  if (/[\n\r\0;|&$`\\<>(){}[\]!#~'"*?]/.test(v)) {
-    fail('Program contains shell characters. A systemd service does not run through a shell, so characters such as ; | & $ and quotes are rejected. Use an absolute program path with plain arguments.');
+  if (/[\n\r\0;|&$`\\<>(){}[\]!#~'"*?%]/.test(v)) {
+    fail('Program contains shell characters or a % systemd specifier. A systemd service does not run through a shell, so characters such as ; | & $ and quotes are rejected. Use an absolute program path with plain arguments.');
   }
   const first = v.split(/\s+/)[0];
   if (!first.startsWith('/')) fail('Program must be an absolute path, for example /usr/bin/rsync.');
   if (!/^\/[A-Za-z0-9._+\/-]+$/.test(first)) fail('Program path contains characters that are not allowed here.');
   if (/\/(sh|bash|zsh|dash)$/.test(first)) fail('Running a shell directly from a timer is rejected. Point the timer at the real program instead.');
+  // Wrapper programs must not smuggle a shell/interpreter past that rule
+  // (/usr/bin/env bash -c ..., /usr/bin/python3 -c ...).
+  const tokens = v.split(/\s+/);
+  const base = t => t.split('/').filter(Boolean).pop() || t;
+  if (tokens.slice(1).some(t => /^(sh|bash|zsh|dash)$/.test(base(t)))) {
+    fail('Running a shell through a wrapper program is rejected. Point the timer at the real program instead.');
+  }
+  if (/^(python[0-9.]*|perl|ruby|node|php)$/.test(base(first)) &&
+      tokens.slice(1).some(t => /^-[ce]$/.test(t))) {
+    fail('Inline interpreter code (-c/-e) is rejected. Point the timer at a script file instead.');
+  }
   for (const d of DANGEROUS_COMMANDS) if (d.re.test(v)) fail(`Program rejected for safety: it looks like ${d.why}.`);
   return v.replace(/\s+/g, ' ');
 }
@@ -241,7 +282,7 @@ function validateWorkingDirectory(dir) {
   if (typeof dir !== 'string' || dir.length > 300) fail('Working folder is too long.');
   const v = dir.trim();
   if (!v.startsWith('/') && !v.startsWith('~/')) fail('Working folder must be an absolute path or start with ~/.');
-  if (/[\n\r\0;|&$`\\<>(){}[\]!#~'"*?]/.test(v.replace(/^~\//, '/'))) fail('Working folder contains characters that are not allowed here.');
+  if (/[\n\r\0;|&$`\\<>(){}[\]!#~'"*?%]/.test(v.replace(/^~\//, '/'))) fail('Working folder contains characters that are not allowed here (including %, which systemd would expand as a specifier).');
   return v;
 }
 
@@ -266,11 +307,13 @@ function splitCronLine(line) {
     }
     return { kind: 'other' };
   }
-  const parts = trimmed.split(/\s+/);
-  if (parts.length >= 6) {
-    const schedule = parts.slice(0, 5).join(' ');
+  // Keep the command substring verbatim (internal spacing inside quotes
+  // is part of the command); only the field separators are normalised.
+  const m = trimmed.match(/^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+)$/);
+  if (m) {
+    const schedule = m.slice(1, 6).join(' ');
     if (isValidCronExpression(schedule)) {
-      return { kind: 'entry', schedule, command: parts.slice(5).join(' ') };
+      return { kind: 'entry', schedule, command: m[6] };
     }
   }
   return { kind: 'other' };
@@ -289,6 +332,14 @@ function parseCrontab(text) {
   if (rawLines.length && rawLines[rawLines.length - 1] === '') rawLines.pop();
   const lines = rawLines.map((raw) => ({ raw }));
   const entries = [];
+  // Lines that are neither entries nor plain comments/blanks (invalid
+  // schedules such as */0, unknown @aliases, environment assignments).
+  // They are preserved verbatim by every mutation, but they must be
+  // disclosed: the list view cannot show them and a backup cannot
+  // restore them, so silence would read as "everything is here".
+  // Only the line number/kind/variable name are kept, never the raw
+  // text, which may hold a secret in an assignment value.
+  const otherLines = [];
   let pendingName = null, pendingNameLine = -1;
   lines.forEach((line, index) => {
     const raw = line.raw;
@@ -296,6 +347,15 @@ function parseCrontab(text) {
     let enabled = true, body = raw;
     if (raw.startsWith(DISABLED_PREFIX)) { enabled = false; body = raw.slice(DISABLED_PREFIX.length); }
     const parsed = splitCronLine(body);
+    if (parsed.kind !== 'entry') {
+      const trimmed = body.trim();
+      if (trimmed && !trimmed.startsWith('#')) {
+        const env = parsed.kind === 'env'
+          ? trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=/) : null;
+        otherLines.push({ lineIndex: index, kind: parsed.kind,
+          envName: env ? env[1] : '' });
+      }
+    }
     if (parsed.kind === 'entry') {
       let explanation = '', nextRun = null, valid = true;
       try {
@@ -313,7 +373,7 @@ function parseCrontab(text) {
     }
     pendingName = null; pendingNameLine = -1;
   });
-  return { lines, entries };
+  return { lines, entries, otherLines };
 }
 
 function cronEntryLines({ name, schedule, command, enabled }) {
@@ -343,24 +403,26 @@ function applyCronMutation(text, mutation) {
   if (mutation.expectedRaw && target.raw !== mutation.expectedRaw) {
     fail('Your crontab changed since this schedule was loaded. Refresh and try again; nothing was written.');
   }
-  const start = target.nameLineIndex >= 0 ? target.nameLineIndex : target.lineIndex;
+  let start = target.nameLineIndex >= 0 ? target.nameLineIndex : target.lineIndex;
+  // Contiguous CronForge name comments above the entry are its metadata:
+  // leaving an orphan behind would silently rename the next entry.
+  while (start > 0 && raws[start - 1].startsWith(NAME_PREFIX)) start--;
   const count = target.lineIndex - start + 1;
   if (mutation.kind === 'delete') {
     raws.splice(start, count);
-  } else if (mutation.kind === 'update' || mutation.kind === 'toggle') {
-    const entry = mutation.kind === 'toggle'
-      ? { name: target.named ? target.name : '', schedule: target.schedule, command: target.command, enabled: mutation.enabled }
-      : mutation.entry;
-    raws.splice(start, count, ...cronEntryLines(entry));
+  } else if (mutation.kind === 'toggle') {
+    // Toggle only the marker on the exact original line: rebuilding it
+    // from parsed fields collapsed spacing inside quoted commands.
+    const body = target.enabled ? target.raw
+      : target.raw.slice(DISABLED_PREFIX.length);
+    raws.splice(target.lineIndex, 1,
+      mutation.enabled ? body : DISABLED_PREFIX + body);
+  } else if (mutation.kind === 'update') {
+    raws.splice(start, count, ...cronEntryLines(mutation.entry));
   } else fail('Unknown crontab change.');
-  // Collapse 3+ blank lines left behind by a deletion, but never touch other content.
-  const cleaned = [];
-  for (const r of raws) {
-    if (r === '' && cleaned.length >= 2 && cleaned[cleaned.length-1] === '' && cleaned[cleaned.length-2] === '') continue;
-    cleaned.push(r);
-  }
-  while (cleaned.length && cleaned[cleaned.length - 1] === '') cleaned.pop();
-  return serializeLines(cleaned);
+  // Unrelated lines, including blank-line runs anywhere in the file,
+  // are preserved verbatim.
+  return serializeLines(raws);
 }
 
 /* ---------- systemd user timer model ---------- */
@@ -406,17 +468,65 @@ function validateOnCalendar(value) {
   if (ONCALENDAR_KEYWORDS.includes(v.toLowerCase())) return v.toLowerCase();
   // Supported explicit forms (weekday list optional):
   //   [Mon..Sun[,..]] YYYY-MM-DD HH:MM[:SS]  with * and */n and ranges in date/time parts
-  const re = /^((Mon|Tue|Wed|Thu|Fri|Sat|Sun)(\.\.(Mon|Tue|Wed|Thu|Fri|Sat|Sun))?(,(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(\.\.(Mon|Tue|Wed|Thu|Fri|Sat|Sun))?)*\s+)?(\*|\d{4})\s*-\s*(\*|\d{1,2})(\/\d{1,2})?\s*-\s*(\*|\d{1,2})(\/\d{1,2})?(\s+(\*|\d{1,2})(\/\d{1,2})?:(\*|\d{1,2})(\/\d{1,2})?(:(\*|\d{1,2})(\/\d{1,2})?)?)?$/;
+  const re = /^((Mon|Tue|Wed|Thu|Fri|Sat|Sun)(\.\.(Mon|Tue|Wed|Thu|Fri|Sat|Sun))?(,(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(\.\.(Mon|Tue|Wed|Thu|Fri|Sat|Sun))?)*\s+)?(\*|\d{4})-(\*|\d{1,2})(\/\d{1,2})?-(\*|\d{1,2})(\/\d{1,2})?(\s+(\*|\d{1,2})(\/\d{1,2})?:(\*|\d{1,2})(\/\d{1,2})?(:(\*|\d{1,2})(\/\d{1,2})?)?)?$/;
   const timeOnly = /^(\*|\d{1,2})(\/\d{1,2})?:(\*|\d{1,2})(\/\d{1,2})?(:(\*|\d{1,2})(\/\d{1,2})?)?$/;
   if (!re.test(v) && !timeOnly.test(v)) {
     fail('Timer schedule is not in a form CronForge can verify. Use a keyword such as daily or weekly, or a form such as "*-*-* 02:30:00" or "Mon *-*-* 09:00:00".');
   }
-  // Range-check numeric time parts.
-  const timeMatch = v.match(/(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?\s*$/);
-  if (timeMatch) {
-    if (Number(timeMatch[1]) > 23 || Number(timeMatch[2]) > 59 || (timeMatch[3] && Number(timeMatch[3]) > 59)) {
-      fail('Timer time is out of range. Hours run 0-23 and minutes 0-59.');
+  // Range-check every numeric part. The shape regex alone accepted
+  // *-13-40, *-02-30, Fri..Mon and */0 steps, which systemd then refuses
+  // at enable time — after the unit files were already written.
+  for (const step of v.matchAll(/\/(\d{1,2})/g)) {
+    if (Number(step[1]) < 1) fail('Timer schedule step must be at least 1 (for example */15, not */0).');
+  }
+  // A step larger than its component can never repeat inside it; the
+  // shape regex alone accepted *:*/99, which no explanation/next-run
+  // could then honour.
+  const stepCaps = [[/(?:^|\s)(?:\*|\d{4})-(?:\*|\d{1,2})\/(\d{1,2})-/, 12, 'month'],
+    [/(?:^|\s)(?:\*|\d{4})-(?:\*|\d{1,2})(?:\/\d{1,2})?-(?:\*|\d{1,2})\/(\d{1,2})(?:\s|$)/, 31, 'day'],
+    [/(?:^|\s)(?:\*|\d{1,2})\/(\d{1,2}):/, 24, 'hour'],
+    [/:(?:\*|\d{1,2})\/(\d{1,2})(?::|\s|$)/, 60, 'minute/second']];
+  for (const [re, cap, label] of stepCaps) {
+    const sm = v.match(re);
+    if (sm && Number(sm[1]) > cap) fail(`Timer schedule ${label} step is too large (maximum ${cap}).`);
+  }
+  const dowOrder = { mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, sun: 7 };
+  for (const range of v.matchAll(/(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.\.(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/g)) {
+    if (dowOrder[range[2].toLowerCase()] < dowOrder[range[1].toLowerCase()]) {
+      fail(`Timer weekday range "${range[0]}" runs backwards. Use a forward range such as Mon..Fri.`);
     }
+  }
+  const dateMatch = v.match(/(?:^|\s)(\*|\d{4})-(\*|\d{1,2})(?:\/\d{1,2})?-(\*|\d{1,2})(?:\/\d{1,2})?(?:\s|$)/);
+  if (dateMatch) {
+    const [, year, month, day] = dateMatch;
+    if (year !== '*' && Number(year) < 1970) fail('Timer year is out of range.');
+    if (month !== '*' && (Number(month) < 1 || Number(month) > 12)) {
+      fail('Timer month is out of range. Months run 1-12.');
+    }
+    if (day !== '*' && (Number(day) < 1 || Number(day) > 31)) {
+      fail('Timer day of month is out of range. Days run 1-31.');
+    }
+    // A fixed month/day that can never occur (February 30) is refused
+    // here instead of being written as a timer that never runs.
+    if (month !== '*' && day !== '*') {
+      const maxDay = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][Number(month) - 1];
+      if (Number(day) > maxDay) {
+        fail(`Timer date can never occur: month ${Number(month)} has at most ${maxDay} days.`);
+      }
+      if (year !== '*' && Number(month) === 2 && Number(day) === 29) {
+        const y = Number(year);
+        if (!((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0)) {
+          fail(`Timer date can never occur: ${y} is not a leap year, so it has no February 29.`);
+        }
+      }
+    }
+  }
+  const timeMatch = v.match(/(\*|\d{1,2})(?:\/\d{1,2})?:(\*|\d{1,2})(?:\/\d{1,2})?(?::(\*|\d{1,2})(?:\/\d{1,2})?)?\s*$/);
+  if (timeMatch) {
+    const [, hour, minute, second] = timeMatch;
+    if (hour !== '*' && Number(hour) > 23) fail('Timer time is out of range. Hours run 0-23 and minutes 0-59.');
+    if (minute !== '*' && Number(minute) > 59) fail('Timer time is out of range. Hours run 0-23 and minutes 0-59.');
+    if (second && second !== '*' && Number(second) > 59) fail('Timer seconds are out of range (0-59).');
   }
   return v;
 }
@@ -431,19 +541,41 @@ function explainOnCalendar(value) {
     annually: 'Runs on January 1 at 00:00.', yearly: 'Runs on January 1 at 00:00.',
   };
   if (map[v.toLowerCase()]) return map[v.toLowerCase()];
-  const m = v.match(/^(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z,.\s]*?)?\*-\*-(\*|\d{1,2})\s+(\d{1,2}):(\d{2})/i);
-  if (m) {
-    const time = fmtTime(Number(m[3]), Number(m[4]));
+  const m = v.match(/^(?:((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:\.\.(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun))?(?:,(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:\.\.(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun))?)*)\s+)?\*-\*-(\*|\d{1,2})\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?/i);
+  // A hand-written invalid form (day 99, 25:99) must not be explained
+  // as if it were a real schedule.
+  if (m && (m[2] === '*' || (Number(m[2]) >= 1 && Number(m[2]) <= 31)) &&
+      Number(m[3]) <= 23 && Number(m[4]) <= 59 &&
+      (!m[5] || Number(m[5]) <= 59)) {
+    const time = fmtTime(Number(m[3]), Number(m[4])) +
+      (m[5] && Number(m[5]) ? `:${pad(Number(m[5]))}` : '');
     if (m[1]) {
-      const day = DOW_LABEL.find(d => d.toLowerCase().startsWith(m[1].toLowerCase()));
-      return `Runs every ${day} at ${time}.`;
+      // Expand ranges/lists fully: Mon..Fri must not read as "every Monday".
+      const order = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+      const days = [];
+      for (const part of m[1].split(',')) {
+        const [a, b] = part.split('..');
+        const from = order.indexOf(a.toLowerCase());
+        const to = b ? order.indexOf(b.toLowerCase()) : from;
+        if (from < 0 || to < from) return `Runs on the systemd calendar schedule "${v}". systemd shows the exact next run.`;
+        for (let i = from; i <= to; i++) {
+          const label = DOW_LABEL[(i + 1) % 7];
+          if (!days.includes(label)) days.push(label);
+        }
+      }
+      const joined = days.length > 1
+        ? `${days.slice(0, -1).join(', ')} and ${days[days.length - 1]}` : days[0];
+      const dayNote = m[2] !== '*' ? `, when that is also day ${Number(m[2])} of the month` : '';
+      return `Runs every ${joined} at ${time}${dayNote}.`;
     }
     if (m[2] !== '*') return `Runs on day ${Number(m[2])} of every month at ${time}.`;
     return `Runs every day at ${time}.`;
   }
-  if (/^\*:(\d{1,2})\/(\d{1,2})/.test(v)) {
-    const mm = v.match(/^\*:(\d{1,2})\/(\d{1,2})/);
-    return `Runs every ${mm[2]} minutes, starting at minute ${mm[1]}.`;
+  const stepForm = v.match(/^\*:(\d{1,2})\/(\d{1,2})(?::(\d{1,2}))?$/);
+  if (stepForm && Number(stepForm[1]) <= 59 &&
+      Number(stepForm[2]) >= 1 && Number(stepForm[2]) <= 60 &&
+      (!stepForm[3] || Number(stepForm[3]) <= 59)) {
+    return `Runs every ${Number(stepForm[2])} minutes, starting at minute ${Number(stepForm[1])}.`;
   }
   return `Runs on the systemd calendar schedule "${v}". systemd shows the exact next run.`;
 }
@@ -457,19 +589,46 @@ function nextOnCalendarRun(value, from = new Date()) {
     semiannually: '0 0 1 1,7 *', annually: '0 0 1 1 *', yearly: '0 0 1 1 *',
   };
   if (keywordCron[v.toLowerCase()]) return nextCronRun(keywordCron[v.toLowerCase()], from);
-  const m = v.match(/^(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?\*-\*-(\*|\d{1,2})\s+(\d{1,2}):(\d{1,2})(?::\d{1,2})?$/i);
+  const m = v.match(/^(?:((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:\.\.(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun))?(?:,(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:\.\.(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun))?)*)\s+)?\*-\*-(\*|\d{1,2})\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/i);
   if (m) {
-    const dow = m[1] ? DOW_NAMES[m[1].toLowerCase()] : '*';
+    if (Number(m[3]) > 23 || Number(m[4]) > 59) return null;
+    let dow = '*';
+    if (m[1]) {
+      const order = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+      const days = new Set();
+      for (const part of m[1].split(',')) {
+        const [a, b] = part.split('..');
+        const from = order.indexOf(a.toLowerCase());
+        const to = b ? order.indexOf(b.toLowerCase()) : from;
+        if (from < 0 || to < from) return null;
+        for (let i = from; i <= to; i++) days.add((i + 1) % 7);
+      }
+      dow = [...days].sort((a, b) => a - b).join(',');
+    }
     const dom = m[2] === '*' ? '*' : String(Number(m[2]));
     // systemd requires both day rules to match; cron ORs them. Only translate
     // when at most one day rule is restricted, where both meanings agree.
     if (!(m[1] && m[2] !== '*')) {
-      return nextCronRun(`${Number(m[4])} ${Number(m[3])} ${dom} * ${dow}`, from);
+      // Seconds are part of the schedule: shift the minute search back
+      // by the seconds offset, then add it to the result.
+      const sec = Number(m[5] || 0);
+      if (sec > 59) return null;
+      const base = nextCronRun(`${Number(m[4])} ${Number(m[3])} ${dom} * ${dow}`,
+        new Date(from.getTime() - sec * 1000));
+      return base ? new Date(base.getTime() + sec * 1000) : null;
     }
     return null;
   }
-  const step = v.match(/^\*:(\d{1,2})\/(\d{1,2})(?::\d{1,2})?$/);
-  if (step) return nextCronRun(`${step[1]}/${step[2]} * * * *`, from);
+  const step = v.match(/^\*:(\d{1,2})\/(\d{1,2})(?::(\d{1,2}))?$/);
+  // A hand-written invalid step (*/0, */99) must yield "unknown", never
+  // throw into snapshot/explain paths that only asked for a next run.
+  if (step && Number(step[1]) <= 59 && Number(step[2]) >= 1 && Number(step[2]) <= 60) {
+    const sec = Number(step[3] || 0);
+    if (sec > 59) return null;
+    const base = nextCronRun(`${Number(step[1])}-59/${step[2]} * * * *`,
+      new Date(from.getTime() - sec * 1000));
+    return base ? new Date(base.getTime() + sec * 1000) : null;
+  }
   return null;
 }
 
@@ -482,6 +641,62 @@ function parseListTimers(text) {
     rows.push({ timer: unitMatch[1], service: unitMatch[2], raw: line.trim() });
   }
   return rows;
+}
+
+/* Directives in a hand-written unit pair that CronForge's editor cannot
+   represent. Editing/exporting such a timer would silently drop them
+   (a second OnCalendar, Environment=, After=, a different Unit=...),
+   so they are named and the edit/export is refused or skipped instead. */
+function timerUnitExtras(timerText, serviceText, unitBase) {
+  const extras = [];
+  const known = {
+    timer: { Unit: ['Description'], Timer: ['OnCalendar', 'Persistent', 'RandomizedDelaySec', 'Unit'],
+      Install: ['WantedBy'] },
+    service: { Unit: ['Description'], Service: ['Type', 'WorkingDirectory', 'ExecStart'] },
+  };
+  for (const [label, text] of [['timer', timerText], ['service', serviceText]]) {
+    if (!text) continue;
+    const sections = parseUnitFile(text);
+    for (const [section, keys] of Object.entries(sections)) {
+      for (const [key, value] of Object.entries(keys)) {
+        if (!(known[label][section] || []).includes(key)) {
+          extras.push(`${label} [${section}] ${key}=`);
+        } else if (Array.isArray(value)) {
+          extras.push(`${label} [${section}] repeated ${key}=`);
+        }
+      }
+    }
+  }
+  const t = parseUnitFile(timerText || '');
+  const s = parseUnitFile(serviceText || '');
+  if (t.Timer && t.Timer.Unit && t.Timer.Unit !== `${unitBase}.service`) {
+    extras.push(`timer activates ${t.Timer.Unit}, not ${unitBase}.service`);
+  }
+  if (t.Install && t.Install.WantedBy && t.Install.WantedBy !== 'timers.target') {
+    extras.push(`timer [Install] WantedBy=${t.Install.WantedBy}`);
+  }
+  if (s.Service && s.Service.Type && s.Service.Type !== 'oneshot') {
+    extras.push(`service [Service] Type=${s.Service.Type}`);
+  }
+  return extras;
+}
+function parseRandomizedDelaySec(value) {
+  if (value == null || value === '') return 0;
+  const m = String(value).trim().match(/^(\d+)(us|ms|s|sec|seconds?|min|minutes?|h|hr|hours?|d|days?|w|weeks?)?$/i);
+  if (!m) return null;
+  const mult = { us: 0, ms: 0, s: 1, sec: 1, second: 1, seconds: 1, min: 60,
+    minute: 60, minutes: 60, h: 3600, hr: 3600, hour: 3600, hours: 3600,
+    d: 86400, day: 86400, days: 86400, w: 604800, week: 604800, weeks: 604800 };
+  const sec = Number(m[1]) * (m[2] ? mult[m[2].toLowerCase()] : 1);
+  return Number.isSafeInteger(sec) && sec <= 7 * 86400 ? sec : null;
+}
+function validateRandomizedDelaySec(value) {
+  if (value == null || value === '') return 0;
+  const sec = typeof value === 'number' ? value : parseRandomizedDelaySec(value);
+  if (!Number.isInteger(sec) || sec < 0 || sec > 7 * 86400) {
+    fail('Randomized delay must be a whole number of seconds between 0 and 604800.');
+  }
+  return sec;
 }
 
 /* ---------- templates ---------- */
@@ -508,12 +723,73 @@ const TEMPLATES = [
 ];
 
 /* ---------- import / export ---------- */
-function buildExport({ cronEntries, timers, exportedAt }) {
+function normalizeCronSchedule(schedule) {
+  const v = String(schedule).trim().replace(/\s+/g, ' ');
+  return v.startsWith('@') ? v.toLowerCase() : v;
+}
+/* Export only entries a later import can actually restore. A hand-written
+   crontab/timer can hold entries CronForge validation refuses (a shell
+   ExecStart with quotes, an uppercase unit name, a destructive command);
+   exporting them verbatim made the whole backup unimportable. They are
+   listed under `skipped` with the reason, never silently dropped, and
+   the 500-per-kind import cap is applied the same honest way. */
+function buildExport({ cronEntries, timers, cronOtherLines = [], exportedAt }) {
+  const cron = [], timerList = [], skipped = [];
+  for (const e of cronEntries) {
+    try {
+      parseCronExpression(e.schedule);
+      const entry = { name: validateName(e.name || deriveName(e.command, e.schedule)),
+        schedule: normalizeCronSchedule(e.schedule),
+        command: validateCronCommand(e.command), enabled: e.enabled !== false };
+      if (cron.length >= 500) throw new Error('over the 500-schedule backup limit');
+      cron.push(entry);
+    } catch (err) {
+      skipped.push({ kind: 'cron', label: String(e.name || e.schedule || 'cron schedule').slice(0, 80),
+        reason: String(err.message || err).slice(0, 200) });
+    }
+  }
+  for (const t of timers) {
+    try {
+      if (t.extraDirectives && t.extraDirectives.length) {
+        throw new Error(`unit files contain directives a backup cannot restore (${t.extraDirectives.join(', ')})`);
+      }
+      const entry = { unitBase: validateUnitBase(t.unitBase),
+        description: validateDescription(t.description || ''),
+        onCalendar: validateOnCalendar(t.onCalendar),
+        execStart: validateExecStart(t.execStart),
+        workingDirectory: validateWorkingDirectory(t.workingDirectory || ''),
+        persistent: t.persistent === true,
+        randomizedDelaySec: validateRandomizedDelaySec(t.randomizedDelaySec || 0),
+        // Enabled state is part of the schedule: a disabled timer must
+        // not come back enabled after a restore. Unknown stays unknown
+        // (null) and import treats it as enable, disclosed in preview.
+        enabled: t.enabled === true ? true : t.enabled === false ? false : null };
+      if (timerList.length >= 500) throw new Error('over the 500-timer backup limit');
+      timerList.push(entry);
+    } catch (err) {
+      skipped.push({ kind: 'timer', label: String(t.unitBase || t.name || 'timer').slice(0, 80),
+        reason: String(err.message || err).slice(0, 200) });
+    }
+  }
+  // Invalid/unrecognized crontab lines and environment assignments are
+  // preserved in the crontab itself but cannot be restored from a
+  // backup; list them (without their raw text) instead of omitting
+  // them silently. Capped, with a summary entry for the remainder.
+  const other = Array.isArray(cronOtherLines) ? cronOtherLines : [];
+  for (const o of other.slice(0, 1000)) {
+    skipped.push(o && o.kind === 'env'
+      ? { kind: 'cron', label: `${String(o.envName || 'environment').slice(0, 40)}= assignment`,
+          reason: 'environment assignments are not restored by a backup; set this line again in the crontab if the restored jobs need it' }
+      : { kind: 'cron', label: `crontab line ${(Number(o && o.lineIndex) || 0) + 1}`,
+          reason: 'line is not a schedule CronForge can restore (invalid or unrecognized), so it was left out of this backup' });
+  }
+  if (other.length > 1000) {
+    skipped.push({ kind: 'cron', label: `${other.length - 1000} more crontab lines`,
+      reason: 'further invalid, unrecognized or environment lines were left out of this backup' });
+  }
   return {
     app: 'CronForge', version: 1, exportedAt: exportedAt || new Date().toISOString(),
-    cron: cronEntries.map(e => ({ name:e.name, schedule:e.schedule, command:e.command, enabled:e.enabled !== false })),
-    timers: timers.map(t => ({ unitBase:t.unitBase, description:t.description || '', onCalendar:t.onCalendar,
-      execStart:t.execStart, workingDirectory:t.workingDirectory || '', persistent:t.persistent !== false })),
+    cron, timers: timerList, skipped,
   };
 }
 function parseImport(text) {
@@ -527,18 +803,30 @@ function parseImport(text) {
   const cron = data.cron.map((e, i) => {
     if (!e || typeof e !== 'object') fail(`Cron entry ${i + 1} in the backup is malformed.`);
     parseCronExpression(e.schedule);
-    return { name: validateName(e.name || deriveName(e.command, e.schedule)), schedule: String(e.schedule).trim(),
+    return { name: validateName(e.name || deriveName(e.command, e.schedule)),
+      schedule: normalizeCronSchedule(e.schedule),
       command: validateCronCommand(e.command), enabled: e.enabled !== false };
   });
   const timers = data.timers.map((t, i) => {
     if (!t || typeof t !== 'object') fail(`Timer ${i + 1} in the backup is malformed.`);
     return { unitBase: validateUnitBase(t.unitBase), description: validateDescription(t.description),
       onCalendar: validateOnCalendar(t.onCalendar), execStart: validateExecStart(t.execStart),
-      workingDirectory: validateWorkingDirectory(t.workingDirectory), persistent: t.persistent !== false };
+      workingDirectory: validateWorkingDirectory(t.workingDirectory), persistent: t.persistent === true,
+      randomizedDelaySec: validateRandomizedDelaySec(t.randomizedDelaySec),
+      enabled: t.enabled === false ? false : t.enabled === true ? true : null };
   });
   const seen = new Set();
   for (const t of timers) { if (seen.has(t.unitBase)) fail(`Backup contains the timer "${t.unitBase}" twice.`); seen.add(t.unitBase); }
-  return { cron, timers };
+  // Entries the exporting copy could not make importable, carried through
+  // so the import preview can disclose them instead of pretending the
+  // backup held everything.
+  const skipped = Array.isArray(data.skipped)
+    ? data.skipped.slice(0, 1000).filter(s => s && typeof s === 'object')
+      .map(s => ({ kind: String(s.kind || '').slice(0, 20),
+        label: String(s.label || '').slice(0, 80),
+        reason: String(s.reason || '').slice(0, 200) }))
+    : [];
+  return { cron, timers, skipped };
 }
 
 /* ---------- search / filter ---------- */
@@ -546,8 +834,8 @@ function filterSchedules(items, { query = '', type = 'all', status = 'all' } = {
   const q = String(query).trim().toLowerCase();
   return items.filter(item => {
     if (type !== 'all' && item.type !== type) return false;
-    if (status === 'enabled' && !item.enabled) return false;
-    if (status === 'disabled' && item.enabled) return false;
+    if (status === 'enabled' && item.enabled !== true) return false;
+    if (status === 'disabled' && item.enabled !== false) return false;
     if (!q) return true;
     const hay = [item.name, item.schedule, item.onCalendar, item.command, item.execStart,
       item.description, item.explanation, item.unitBase].filter(Boolean).join(' ').toLowerCase();
@@ -571,5 +859,6 @@ module.exports = {
   parseCrontab, applyCronMutation, cronEntryLines, serializeLines, deriveName, splitCronLine,
   buildTimerUnit, buildServiceUnit, parseUnitFile, validateOnCalendar,
   explainOnCalendar, nextOnCalendarRun, parseListTimers,
-  buildExport, parseImport, filterSchedules, formatDateTimeEnUS,
+  buildExport, parseImport, filterSchedules, formatDateTimeEnUS, normalizeCronSchedule,
+  timerUnitExtras, parseRandomizedDelaySec, validateRandomizedDelaySec,
 };

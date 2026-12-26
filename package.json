@@ -27,6 +27,7 @@
       "preload.js",
       "core.js",
       "service.js",
+      "export-file.js",
       "index.html",
       "style.css",
       "app.js",
@@ -86,5 +87,5 @@
     "start": "electron .",
     "test": "node --test tests/*.test.mjs"
   },
-  "version": "1.0.2"
+  "version": "1.0.3"
 }

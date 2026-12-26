@@ -121,3 +121,140 @@ Date: 2026-12-16. Owner: A.R.J.
   taken before the token is consumed; a refused plan keeps its token
   (real concurrency regression test with a slow fake crontab install).
   Run-now output cap (20000 chars) now appends a truncation note.
+
+## Self bug-hunt before reviewer (2026-12-25)
+
+Verified against source with probes, fixed with regression tests in
+`tests/self-hunt-2026-12-25.test.mjs` (66/66 total):
+
+- **Silent truncation:** `proc.js` capped output with no flag, so a
+  >2 MB crontab would be treated as its prefix and the next install
+  would delete the rest. Truncation is now reported and crontab reads
+  fail closed. Per-chunk Buffer coercion also corrupted multi-byte
+  characters split at pipe boundaries; output now uses a StringDecoder.
+- **Pipe-closed grandchild orphan:** a helper backgrounding a process
+  that closed stdout/stderr survived settle. The process group is now
+  killed on settle (user cron run-now is the explicit exception, as
+  cron itself leaves background processes).
+- **False status claims:** absent `Persistent=` read as true (systemd
+  default is false), `static` timers and all external timers claimed
+  ENABLED, and timers claimed DISABLED when systemd was down. Unknown
+  is now shown as unknown in badges, counts and filters.
+- **OnCalendar validation gaps:** `*-13-40`, `*-02-30`, `Fri..Mon` and
+  `*/0` steps passed validation and would fail at enable time after
+  files were written; `Mon..Fri` explained as "every Monday" and had
+  no computed next run. All fixed; invalid hand-written steps yield
+  "unknown", never throw.
+- **Partial-write orphans:** timer create/import wrote `.timer` then
+  `.service` with no rollback, and an import failure aborted after the
+  crontab and earlier timers had changed. Pairs now roll back, import
+  continues past one bad timer and discloses the partial result, and
+  daemon-reload runs before enable. Export-to-file and backups are
+  atomic with read-back verification.
+- **Export/import round-trip:** hand-written entries validation refuses
+  made the whole backup unimportable. They are now listed under
+  `skipped` with reasons; duplicate cron entries inside a backup no
+  longer install twice.
+- **Renderer races:** editor dirty listeners accumulated on the
+  persistent modal root with stale closures; explain/log/refresh
+  answers could land on a changed editor/view; confirm could be
+  cancelled mid-write and reopen the editor over a succeeding change;
+  re-renders wiped import/export/license/log input. All guarded with
+  sequence checks, single handlers, an executing lock and state-held
+  input. Inline `style.cssText` (CSP-refused) moved to classes.
+- **Main-process guards:** IPC had no sender check and navigation
+  allowed any `file://` page to inherit the preload bridge. Both now
+  require the app's own window and exact index URL. `timer-run` also
+  accepted arbitrary unit names; it now requires a user-folder timer.
+- **Bounds:** pending preview plans capped at 20, unit files capped at
+  256 KB (unreadable timers shown, never silently skipped/overwritten),
+  is-enabled concurrency bounded, lockfile + CI added (`npm ci`).
+- February 29 next-run search extended to 12 years (2096 -> 2104).
+
+## Second self bug-hunt (2026-12-25, after DO NOT SEND with no detail)
+
+Variant patterns probed against the pre-fix source, fixed with
+regressions in `tests/self-hunt2-2026-12-25.test.mjs`:
+
+- **Cron day-rule star flag:** `restricted = text !== '*'` treated
+  `*/2`/`*/1` day fields as restricted, so explanations and next-run
+  used OR where cronie (DOM_STAR/DOW_STAR from the first character)
+  requires AND. `0 0 */2 * 1` promised odd days or Mondays instead of
+  odd Mondays. Single-value steps (`2/5`, refused by cronie) were
+  accepted and oversized steps (`*/100`, accepted) refused; the
+  internal OnCalendar step translation depended on the old form and
+  was rewritten to a range step.
+- **Toggle rewrote the command:** disabling rebuilt the line from
+  parsed fields, collapsing spacing inside quoted commands, and every
+  mutation collapsed unrelated blank-line runs. Toggle now only
+  adds/removes the marker on the exact line; command parsing keeps
+  the verbatim substring.
+- **OnCalendar variants:** spaces around date dashes bypassed the
+  range checks (`* - 13 - 40`), oversized component steps (`*:*/99`)
+  passed, and seconds were dropped from explanations and next runs
+  (`02:30:45` shown/scheduled as `02:30:00`).
+- **Systemd specifiers/wrappers:** `%h`-style specifiers in
+  description/program/working-folder silently expanded; `env bash -c`
+  and `python3 -c` bypassed the shell ban; `rm -rf -- /` and long-flag
+  forms bypassed the destructive check.
+- **Round-trip state loss:** export did not record timer enabled
+  state or RandomizedDelaySec, so a disabled timer came back enabled;
+  editing a hand-written timer silently dropped extra directives (a
+  second OnCalendar, Environment=, a different Unit=). Enabled state
+  and delay now round-trip; extra directives refuse edit and are
+  skipped-with-reason on export. Import also re-checks timer
+  existence at execute time (preview-to-confirm overwrite race).
+- **False claims:** timer delete claimed "disabled and deleted" even
+  when disable failed; toggle failures hid half-success; cards said
+  "No next run" for timer forms systemd schedules, and showed a firm
+  next run while status was unknown; an unreadable paired .service
+  read as missing; a unit-folder read error read as "no timers";
+  >1000 timer files were silently omitted from counts. All disclosed.
+- **Renderer races:** double-clicking an action started two plans and
+  the second preview orphaned the first promise; export/import file
+  dialogs could stack. Both guarded. Cron run-now now runs in the
+  home folder like cron instead of the app's working directory.
+
+## Third self bug-hunt (2026-12-25, fresh2 DO NOT SEND)
+
+Regressions in `tests/self-hunt3-2026-12-25.test.mjs`:
+
+- **step=0:** cron and OnCalendar validation already refused `*/0` in
+  every position (verified by probe), but a hand-written invalid
+  OnCalendar already in a unit file was still explained as a real
+  schedule ("every 0 minutes", "every Monday at 25:99"). Explanations
+  now range-check and fall back to the honest generic wording.
+- **% in cron commands:** an unescaped `%` was accepted and would be
+  rewritten by cron into a newline plus stdin, so the scheduled
+  command differed from the one previewed. It is now refused with the
+  `\%` escape named (editor hint, guide and README say the same);
+  existing entries with `%` are preserved, disclosed, and skipped
+  with a reason on export instead of restored wrong.
+- **Invalid lines silently omitted:** invalid/unrecognized crontab
+  lines and environment assignments (`PATH=`, ...) survived mutations
+  verbatim but were invisible in the list and absent from backups
+  without a word. They are now counted and disclosed in a banner and
+  listed under `skipped` in exports (line number/variable name only,
+  never raw text, which may hold a secret). Orphan CronForge name
+  comments could rename the next entry after a delete; contiguous
+  name comments are now removed with their entry. Toggle preserves
+  leading whitespace exactly and trailing blank lines survive.
+- **Ownership/permissions:** unit files were read through symlinks
+  (saving would replace the link) and other-owned or world-writable
+  unit files/folders were trusted. They are now shown unreadable or
+  refused; the backup folder is tightened to 0700; the crontab
+  install temp file is verified (regular, own uid, 0600, exact size)
+  before `crontab` reads it.
+- **PATH trust:** helpers were spawned by bare name from the inherited
+  PATH, so a planted `crontab` in a user-writable PATH entry would
+  receive the whole crontab. Helpers now resolve only from
+  root-owned, non-group/world-writable locations, run with a fixed
+  PATH and no loader-injection variables, and fail closed otherwise.
+  Cron run-now uses cron's minimal environment (`PATH=/usr/bin:/bin`)
+  instead of the desktop session's, so it cannot falsely look healthy.
+- **Adjacent:** listed cron entries capped at 5,000 with the remainder
+  disclosed (counts stay total, mutations preserve every line);
+  timer toggle verifies the resulting enabled state instead of
+  trusting the exit code; an indeterminate `is-active` on update is
+  disclosed instead of read as inactive; backup-file import reads
+  with a hard byte cap instead of trusting the earlier stat.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.3 — 2026-12-26
+
+- Invalid systemd calendar expressions and invalid cron steps are refused with a clear explanation instead of being shown as real schedules.
+- Unescaped % in cron commands is refused by name; existing entries with % are preserved and disclosed on export.
+- Environment and unrecognized crontab lines are preserved untouched and disclosed; toggle and delete keep surrounding comments and formatting exactly.
+- Unit files, backups, and crontab installation are guarded against symlinks, other owners, and unsafe permissions, with full read-back verification and rollback on partial failure.
+
 ## 1.0.2 — 2026-12-18
 
 - Scrollability fix (2026-12-18 audit): the fixed-height navigation

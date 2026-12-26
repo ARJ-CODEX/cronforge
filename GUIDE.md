@@ -1,6 +1,6 @@
 # CronForge User Guide
 
-Version 1.0.2. Download: https://github.com/ARJ-CODEX/cronforge/releases
+Version 1.0.3. Download: https://github.com/ARJ-CODEX/cronforge/releases
 
 CronForge by A.R.J — FORGE scheduler manager for Ubuntu and Linux.
 Official GitHub: https://github.com/ARJ-CODEX — repository: https://github.com/ARJ-CODEX/cronforge
@@ -19,7 +19,7 @@ All cron entries and user timers in one list, with search and filters by type an
 
 ## Creating and editing cron schedules
 
-Choose New schedule, keep the type on Cron, give the job a name, a five-field schedule (minute hour day-of-month month day-of-week) or an alias such as @daily or @reboot, and the command. The explanation and next run update as you type. Saving shows the exact crontab lines that will be written; confirm to apply, or cancel to leave everything unchanged.
+Choose New schedule, keep the type on Cron, give the job a name, a five-field schedule (minute hour day-of-month month day-of-week) or an alias such as @daily or @reboot, and the command. The explanation and next run update as you type. Day-rule note: when both day fields are restricted cron runs when either matches, but a day field starting with * (including a step such as */2) makes both day rules required, and CronForge explains and schedules it that way. Escape a literal percent sign in the command as \% (for example /bin/date +\%Y): cron turns an unescaped % into a new line and feeds the rest to the command as input, so CronForge refuses an unescaped % instead of scheduling a different command than the one shown. Saving shows the exact crontab lines that will be written; confirm to apply, or cancel to leave everything unchanged.
 
 ## Creating and editing systemd timers
 
@@ -35,7 +35,7 @@ Disabling a cron entry comments it out with a CronForge marker, so it stays in t
 
 ## Run now
 
-Run now executes a schedule once, immediately, after a confirmation that shows the exact command. Cron commands run through your shell exactly as cron would run them, with a 60 second limit, and their output is shown. Timers are started through systemd and write to your user journal.
+Run now executes a schedule once, immediately, after a confirmation that shows the exact command. Cron commands run through /bin/sh in your home folder with cron's minimal environment (PATH=/usr/bin:/bin) and a 60 second limit, and their output is shown; environment assignments in your crontab (such as a custom PATH= line) are not reproduced, so a command relying on those can behave differently in Run now than at its scheduled time. Timers are started through systemd and write to your user journal.
 
 ## Logs
 
@@ -43,11 +43,11 @@ For systemd timers, the Logs view shows recent user-journal entries for the pair
 
 ## Backup, export and import
 
-Before every crontab change, your previous crontab is copied to the CronForge backups folder under ~/.local/share/cronforge/backups. Timer files are backed up there too. Export produces a JSON backup of all schedules that you can save or copy. Import validates every entry, skips duplicates, never overwrites existing schedules, and shows the full list of exact lines and files before anything is written.
+Before every crontab change, your previous crontab is copied to the CronForge backups folder under ~/.local/share/cronforge/backups. Timer files are backed up there too. Export produces a JSON backup of your schedules that you can save or copy; a hand-written entry CronForge validation cannot restore is listed inside the backup under skipped with its reason, instead of making the whole backup unimportable; the same applies to invalid or unrecognized crontab lines and environment assignments (such as PATH=), which are preserved in your crontab itself, disclosed in the Schedules view, and listed as skipped in exports rather than silently omitted. Import validates every entry, skips duplicates, never overwrites existing schedules (including one created after the preview), restores a timer that was disabled as disabled, and shows the full list of exact lines and files before anything is written. A hand-written timer whose unit files contain directives CronForge cannot represent is refused for editing and listed as skipped in exports instead of silently losing those directives.
 
 ## Safety rules
 
-CronForge only touches your own crontab and your own user unit folder. Names, schedules and program fields reject shell-injection characters. Commands that look like recursive deletion of root or home, disk formatting, direct device writes, shutdown, or download-and-execute are refused. Confirmations expire after 5 minutes and can be used only once; if the underlying crontab or timer changed after the preview, the write is refused.
+CronForge only touches your own crontab and your own user unit folder. Helper commands (crontab, systemctl, journalctl) are run only from trusted root-owned system locations with a fixed PATH, never from a user-writable PATH entry, and unit files or folders that are symbolic links, owned by another user, or world-writable are refused instead of being read or overwritten. Names, schedules and program fields reject shell-injection characters. Commands that look like recursive deletion of root or home, disk formatting, direct device writes, shutdown, or download-and-execute are refused. Confirmations expire after 5 minutes and can be used only once; if the underlying crontab or timer changed after the preview, the write is refused.
 
 ## Data safety
 

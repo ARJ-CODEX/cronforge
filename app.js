@@ -8,8 +8,10 @@ const fmtDate = iso => {
   if (!iso) return 'No next run';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return 'No next run';
+  // Seconds only when the schedule has them, so 02:30:45 never reads 02:30.
   return new Intl.DateTimeFormat('en-US', { weekday:'short', month:'short', day:'numeric',
-    year:'numeric', hour:'2-digit', minute:'2-digit', hour12:false }).format(d);
+    year:'numeric', hour:'2-digit', minute:'2-digit',
+    ...(d.getSeconds() ? { second:'2-digit' } : {}), hour12:false }).format(d);
 };
 const num = n => new Intl.NumberFormat('en-US').format(n);
 
@@ -45,7 +47,10 @@ const VIEWS = [
   ['about', 'About', 'Version, owner and safety summary'],
 ];
 
-let state = { view: 'schedules', snapshot: null, query: '', typeFilter: 'all', statusFilter: 'all', loading: true };
+let state = { view: 'schedules', snapshot: null, query: '', typeFilter: 'all', statusFilter: 'all', loading: true,
+  // Unsaved view input survives re-renders/refresh/navigation instead of
+  // being wiped by the next render() (dirty-render data loss).
+  exportText: '', importText: '', licenseKey: '', logTimer: '', logOutput: '' };
 
 function toast(message) {
   const el = $('#toast');
@@ -55,15 +60,24 @@ function toast(message) {
   toast._t = setTimeout(() => el.classList.remove('show'), 4200);
 }
 function unwrap(result) {
-  if (!result || result.ok !== true) throw new Error((result && result.error) || 'Something went wrong.');
+  if (!result || result.ok !== true) {
+    const error = new Error((result && result.error) || 'Something went wrong.');
+    error.code = result && result.code;
+    throw error;
+  }
   return result.data;
 }
 
+let refreshSeq = 0;
 async function refresh() {
+  const seq = ++refreshSeq;
   state.loading = true; render();
   try {
-    state.snapshot = unwrap(await window.cronForge.snapshot());
+    const snapshot = unwrap(await window.cronForge.snapshot());
+    if (seq !== refreshSeq) return; // a newer refresh owns the state
+    state.snapshot = snapshot;
   } catch (e) {
+    if (seq !== refreshSeq) return;
     state.snapshot = null;
     toast(e.message);
   }
@@ -79,8 +93,8 @@ function filteredItems() {
   const q = state.query.trim().toLowerCase();
   return allItems().filter(item => {
     if (state.typeFilter !== 'all' && item.type !== state.typeFilter) return false;
-    if (state.statusFilter === 'enabled' && !item.enabled) return false;
-    if (state.statusFilter === 'disabled' && item.enabled) return false;
+    if (state.statusFilter === 'enabled' && item.enabled !== true) return false;
+    if (state.statusFilter === 'disabled' && item.enabled !== false) return false;
     if (!q) return true;
     const hay = [item.name, item.schedule, item.onCalendar, item.command, item.execStart,
       item.description, item.explanation, item.unitBase].filter(Boolean).join(' ').toLowerCase();
@@ -89,11 +103,17 @@ function filteredItems() {
 }
 
 /* ---------- confirmation flow: plan -> preview -> execute ---------- */
+let confirmPending = false;
 async function confirmAction(action, { onDone } = {}) {
+  // A double click must not start two plans: the second preview would
+  // overwrite the first modal and its promise would never resolve.
+  if (confirmPending || $('#modalRoot').innerHTML) return false;
+  confirmPending = true;
   let plan;
   try {
     plan = unwrap(await window.cronForge.plan(action));
-  } catch (e) { toast(e.message); return false; }
+  } catch (e) { confirmPending = false; toast(e.message); return false; }
+  confirmPending = false;
   return new Promise(resolve => {
     const root = $('#modalRoot');
     root.innerHTML = `
@@ -109,15 +129,26 @@ async function confirmAction(action, { onDone } = {}) {
           </div>
         </div>
       </div>`;
-    const close = value => { confirmGuard = null; root.innerHTML = ''; resolve(value); };
+    let executing = false;
+    const close = value => {
+      // Never resolve as "cancelled" while the write is in flight: the
+      // editor would reopen over a change that then succeeds, inviting
+      // a duplicate submission.
+      if (executing) return;
+      confirmGuard = null; root.innerHTML = ''; resolve(value);
+    };
     confirmGuard = () => close(false);
     $('#confirmCancel').addEventListener('click', () => close(false));
     root.querySelector('.modal-back').addEventListener('click', e => {
       if (e.target.classList.contains('modal-back')) close(false);
     });
     $('#confirmOk').addEventListener('click', async () => {
+      if (executing) return;
+      executing = true;
       const btn = $('#confirmOk');
+      const cancelBtn = $('#confirmCancel');
       btn.disabled = true; btn.textContent = 'Working...';
+      cancelBtn.disabled = true;
       try {
         const result = unwrap(await window.cronForge.execute(plan.token));
         confirmGuard = null;
@@ -128,9 +159,13 @@ async function confirmAction(action, { onDone } = {}) {
         if (onDone) onDone(result);
         resolve(true);
       } catch (e) {
+        executing = false;
+        cancelBtn.disabled = false;
         $('#confirmError').textContent = e.message;
-        btn.disabled = false; btn.textContent = 'Confirm';
-        // A consumed/expired token cannot be retried; offer a clean exit.
+        btn.textContent = 'Confirm';
+        // Only a BUSY refusal kept the token alive; every other failure
+        // consumed it, so Confirm must not invite a doomed retry.
+        btn.disabled = e.code !== 'BUSY';
         $('#confirmCancel').textContent = 'Close';
       }
     });
@@ -158,6 +193,7 @@ let editorGuard = null;
 let confirmGuard = null;
 let editorDirty = false;
 function openEditor(prefill = {}) {
+  if ($('#modalRoot').innerHTML) return; // one modal at a time, no silent overwrite
   const editing = prefill.editing || null;
   let type = prefill.type || (editing ? editing.type : 'cron');
   const root = $('#modalRoot');
@@ -192,7 +228,7 @@ function openEditor(prefill = {}) {
         <small>Five fields: minute hour day-of-month month day-of-week. Aliases such as @daily, @weekly and @reboot also work.</small></label>
       <label class="field">Command
         <textarea id="fCommand" maxlength="2000" placeholder="/usr/bin/rsync -a ~/Documents/ ~/Backups/Documents/">${value('command', editing ? editing.command : '')}</textarea>
-        <small>One line, run by your shell exactly as cron runs it. Absolute paths are safest because cron uses a minimal environment.</small></label>`;
+        <small>One line, run by your shell exactly as cron runs it. Absolute paths are safest because cron uses a minimal environment (PATH=/usr/bin:/bin). Escape a literal percent sign as \% (for example /bin/date +\%Y): an unescaped % is refused, because cron would turn it into a new line.</small></label>`;
     return `
       <label class="field">Timer name (unit name)
         <input type="text" id="fUnit" maxlength="63" value="${value('unitBase', editing ? editing.unitBase : '')}" placeholder="daily-backup" ${editing ? 'disabled' : ''}>
@@ -233,32 +269,51 @@ function openEditor(prefill = {}) {
       keepLabel: 'Keep editing', discardLabel: 'Discard changes',
     });
   }
+  function closeEditor() {
+    clearTimeout(explainTimer);
+    root.oninput = null; root.onchange = null;
+    root.innerHTML = ''; editorGuard = null; editorDirty = false;
+  }
   editorGuard = {
     close: async () => {
       if (!(await confirmDiscardEditor('close the editor'))) return;
-      root.innerHTML = ''; editorGuard = null; editorDirty = false;
+      closeEditor();
     },
   };
-  root.addEventListener('input', () => { editorDirty = editorIsDirty(); });
-  root.addEventListener('change', () => { editorDirty = editorIsDirty(); });
+  // Single assigned handlers, not addEventListener: #modalRoot persists
+  // across editor opens, so listeners accumulated and stale closures
+  // flipped the dirty flag based on a previous editor's initial values.
+  root.oninput = () => { editorDirty = editorIsDirty(); };
+  root.onchange = () => { editorDirty = editorIsDirty(); };
+  let explainSeq = 0;
   async function updateExplain() {
     const scheduleEl = $('#fSchedule');
     if (!scheduleEl) return;
+    const seq = ++explainSeq;
+    const askedType = type;
+    const askedSchedule = scheduleEl.value;
+    const stillCurrent = () => seq === explainSeq && type === askedType &&
+      $('#fSchedule') && $('#fSchedule').value === askedSchedule &&
+      $('#editorExplain');
     try {
-      const data = unwrap(await window.cronForge.explain(type, scheduleEl.value));
+      const data = unwrap(await window.cronForge.explain(askedType, askedSchedule));
+      if (!stillCurrent()) return; // stale answer for a changed/closed editor
       $('#editorExplain').textContent = data.explanation;
       $('#editorNext').textContent = data.nextRun ? `Next run: ${fmtDate(data.nextRun)}` : 'Next run: systemd will report the exact time after saving.';
       $('#editorError').textContent = '';
     } catch (e) {
+      if (!stillCurrent()) return;
       $('#editorExplain').textContent = '';
       $('#editorNext').textContent = '';
       $('#editorError').textContent = e.message;
     }
   }
+  let firstMount = true;
   function mountFields() {
     $('#editorFields').innerHTML = fieldsHtml();
-    initialValues = prefill.__dirty ? '__unsaved__' : editorValues();
-    editorDirty = !!prefill.__dirty;
+    initialValues = firstMount && prefill.__dirty ? '__unsaved__' : editorValues();
+    editorDirty = Boolean(firstMount && prefill.__dirty);
+    firstMount = false;
     $('#fSchedule').addEventListener('input', () => {
       clearTimeout(explainTimer);
       explainTimer = setTimeout(updateExplain, 220);
@@ -291,13 +346,14 @@ function openEditor(prefill = {}) {
       const entry = { unitBase: $('#fUnit').value.trim(), description: $('#fName').value,
         name: $('#fName').value, onCalendar: $('#fSchedule').value,
         execStart: $('#fCommand').value, workingDirectory: $('#fWorkdir').value,
-        persistent: $('#fPersistent').checked };
+        persistent: $('#fPersistent').checked,
+        randomizedDelaySec: editing ? (editing.randomizedDelaySec || 0) : 0 };
       action = editing
         ? { kind: 'timer-update', unitBase: editing.unitBase, entry }
         : { kind: 'timer-create', unitBase: entry.unitBase, entry };
     }
     const reopen = {
-      editing, type, note: prefill.note, __dirty: true,
+      editing, type, note: prefill.note, __dirty: editorIsDirty(),
       name: $('#fName').value,
       schedule: type === 'cron' ? $('#fSchedule').value : undefined,
       onCalendar: type === 'timer' ? $('#fSchedule').value : undefined,
@@ -307,8 +363,7 @@ function openEditor(prefill = {}) {
       workingDirectory: type === 'timer' ? $('#fWorkdir').value : undefined,
       persistent: type === 'timer' ? $('#fPersistent').checked : undefined,
     };
-    root.innerHTML = '';
-    editorGuard = null; editorDirty = false;
+    closeEditor();
     const confirmed = await confirmAction(action);
     if (!confirmed) openEditor(reopen);
   });
@@ -323,6 +378,9 @@ function bannersHtml() {
   let html = '';
   if (!s.cronAvailable) html += `<div class="banner"><strong>Cron is unavailable.</strong> ${esc(s.cronMessage)}</div>`;
   if (!s.systemdAvailable) html += `<div class="banner"><strong>Systemd user timers are unavailable.</strong> ${esc(s.systemdMessage)}</div>`;
+  if (s.timersTruncatedCount) html += `<div class="banner"><strong>Too many timer files.</strong> ${esc(num(s.timersTruncatedCount))} timer file(s) beyond the first 1,000 are not shown or counted here; manage them in a terminal.</div>`;
+  if (s.cronTruncatedCount) html += `<div class="banner"><strong>Too many cron schedules.</strong> Only the first 5,000 are listed here; ${esc(num(s.cronTruncatedCount))} more exist in your crontab and are preserved unchanged by every edit. Manage them in a terminal.</div>`;
+  if (s.cronOtherCount) html += `<div class="banner"><strong>Some crontab lines are not shown.</strong> ${esc(num(s.cronOtherCount))} line(s) in your crontab are environment assignments or schedules CronForge cannot recognize (for example an invalid step such as */0). They are preserved exactly as they are by every change here, but they cannot be edited or restored from a backup in CronForge; review them with crontab -e in a terminal.</div>`;
   return html;
 }
 
@@ -337,14 +395,18 @@ function cardHtml(item) {
     <h3>${esc(item.name)}</h3>
     <div class="badges">
       <span class="badge ${isCron ? 'cron' : 'timer'}">${isCron ? 'CRON' : 'SYSTEMD TIMER'}</span>
-      <span class="badge ${item.enabled ? 'on' : 'off'}">${item.enabled ? 'ENABLED' : 'DISABLED'}</span>
+      <span class="badge ${item.enabled === true ? 'on' : item.enabled === false ? 'off' : ''}">${item.enabled === true ? 'ENABLED' : item.enabled === false ? 'DISABLED' : 'STATUS UNKNOWN'}</span>
       ${item.external ? '<span class="badge">READ-ONLY</span>' : ''}
     </div>
     <p class="meta"><code>${esc(scheduleText)}</code></p>
     <p class="explain">${esc(item.explanation || '')}</p>
-    <p class="meta">Next run: <strong>${esc(item.enabled ? fmtDate(item.nextRun) : 'Not scheduled while disabled')}</strong></p>
+    <p class="meta">Next run: <strong>${esc(item.enabled === false ? 'Not scheduled while disabled'
+      : item.enabled == null ? (item.nextRun ? `${fmtDate(item.nextRun)} if enabled (status unknown)` : 'Unknown while systemd status is unavailable')
+      : !item.nextRun && !isCron ? 'systemd reports the exact time for this schedule form'
+      : fmtDate(item.nextRun))}</strong></p>
+    ${item.extraDirectives && item.extraDirectives.length ? `<p class="hint">Unit files contain directives CronForge cannot edit without dropping them (${esc(item.extraDirectives.join(', '))}); Edit is refused, other actions still work.</p>` : ''}
     ${commandText ? `<code class="cmd">${esc(commandText)}</code>` : ''}
-    ${item.external ? `<p class="hint">${esc(item.raw || '')}</p>` : `
+    ${item.external || item.unreadable ? `<p class="hint">${esc(item.raw || '')}</p>` : `
     <div class="actions">
       <button class="btn small gold" data-act="edit" data-id="${key}">Edit</button>
       <button class="btn small" data-act="run" data-id="${key}">Run now</button>
@@ -423,11 +485,11 @@ function logsView() {
     </div>
     ${timers.length ? `<div class="toolbar">
         <select id="logTimer" class="log-timer-select" aria-label="Timer for logs">
-          ${timers.map(t => `<option value="${esc(t.unitBase)}">${esc(t.name)} (${esc(t.unitBase)}.service)</option>`).join('')}
+          ${timers.map(t => `<option value="${esc(t.unitBase)}" ${t.unitBase === state.logTimer ? 'selected' : ''}>${esc(t.name)} (${esc(t.unitBase)}.service)</option>`).join('')}
         </select>
         <button class="btn gold" id="loadLogs">Load logs</button>
       </div>
-      <pre class="preview" id="logOutput">Choose a timer and load its logs.</pre>`
+      <pre class="preview" id="logOutput">${esc(state.logOutput || 'Choose a timer and load its logs.')}</pre>`
     : '<div class="empty"><h3>No user timers yet</h3><p>Create a systemd timer first, then its journal output will appear here.</p></div>'}`;
 }
 
@@ -444,7 +506,7 @@ function backupView() {
           <button class="btn" id="exportShow">Show backup text</button>
         </div>
         <label class="field field-spaced">Backup text
-          <textarea id="exportText" readonly placeholder="Your exported backup will appear here."></textarea></label>
+          <textarea id="exportText" readonly placeholder="Your exported backup will appear here.">${esc(state.exportText)}</textarea></label>
       </article>
       <article class="card">
         <h3>Import backup</h3>
@@ -452,7 +514,7 @@ function backupView() {
         <p class="hint">Every entry is validated, and you review the exact lines and files before anything is written.</p>
         <div class="actions"><button class="btn gold" id="importFile">Choose backup file</button></div>
         <label class="field field-spaced">Or paste backup text
-          <textarea id="importText" placeholder="Paste a CronForge JSON backup here."></textarea></label>
+          <textarea id="importText" placeholder="Paste a CronForge JSON backup here.">${esc(state.importText)}</textarea></label>
         <div class="actions"><button class="btn primary" id="importGo">Review import</button></div>
       </article>
     </div>`;
@@ -475,7 +537,7 @@ function proView() {
       <p class="explain">A Pro path is prepared as architecture only. No checkout, price or payment wallet is active until A.R.J publishes official details. CronForge will never show a fake payment flow.</p>
       <span class="badge">NOT YET AVAILABLE</span>
       <label class="field field-spaced">License key
-        <input type="text" id="licenseKey" placeholder="CF-XXXX-XXXX-XXXX" autocomplete="off">
+        <input type="text" id="licenseKey" placeholder="CF-XXXX-XXXX-XXXX" autocomplete="off" value="${esc(state.licenseKey)}">
         <small>Format check only. Activation is not available yet, and no key is sent anywhere.</small></label>
       <p class="error" id="licenseMsg"></p>
       <div class="actions"><button class="btn gold" id="licenseCheck">Check key format</button></div>
@@ -490,7 +552,7 @@ function proView() {
 
 function aboutView() {
   return `<div class="prose">
-    <h3>CronForge 1.0.2</h3>
+    <h3>CronForge 1.0.3</h3>
     <p>A friendly scheduler manager for Ubuntu and Linux desktops: your personal crontab and systemd user timers, with plain-English explanations, exact previews before every write, and automatic backups.</p>
     <p>Owner and author: <strong>A.R.J</strong>. FORGE brand.</p>
     <p>Official GitHub: github.com/ARJ-CODEX<br>Repository: https://github.com/ARJ-CODEX/cronforge</p>
@@ -550,7 +612,7 @@ function bindView() {
     if (!item) return;
     const act = btn.dataset.act;
     if (act === 'edit') openEditor({ editing: item });
-    else if (act === 'logs') { state.view = 'logs'; render(); const sel = $('#logTimer'); if (sel) { sel.value = item.unitBase; loadLogs(); } }
+    else if (act === 'logs') { state.view = 'logs'; state.logTimer = item.unitBase; render(); loadLogs(); }
     else if (item.type === 'cron') {
       if (act === 'run') await confirmAction({ kind: 'cron-run', lineIndex: item.lineIndex });
       else if (act === 'toggle') await confirmAction({ kind: 'cron-toggle', lineIndex: item.lineIndex, enabled: !item.enabled });
@@ -570,24 +632,40 @@ function bindView() {
   }));
   const loadBtn = $('#loadLogs');
   if (loadBtn) loadBtn.addEventListener('click', loadLogs);
+  const logTimer = $('#logTimer');
+  if (logTimer) logTimer.addEventListener('change', () => { state.logTimer = logTimer.value; });
+  const importText = $('#importText');
+  if (importText) importText.addEventListener('input', () => { state.importText = importText.value; });
+  const licenseKey = $('#licenseKey');
+  if (licenseKey) licenseKey.addEventListener('input', () => { state.licenseKey = licenseKey.value; });
   const exportFile = $('#exportFile');
   if (exportFile) exportFile.addEventListener('click', async () => {
+    if (fileDialogBusy) return; fileDialogBusy = true;
     try {
       const data = unwrap(await window.cronForge.exportFile());
       toast(data.saved ? `Backup saved to ${data.path}` : 'Export cancelled. Nothing was written.');
-    } catch (e) { toast(e.message); }
+    } catch (e) { toast(e.message); } finally { fileDialogBusy = false; }
   });
   const exportShow = $('#exportShow');
   if (exportShow) exportShow.addEventListener('click', async () => {
-    try { $('#exportText').value = unwrap(await window.cronForge.exportData()); }
-    catch (e) { toast(e.message); }
+    try {
+      state.exportText = unwrap(await window.cronForge.exportData());
+      const el = $('#exportText');
+      if (el) el.value = state.exportText;
+    } catch (e) { toast(e.message); }
   });
   const importFile = $('#importFile');
   if (importFile) importFile.addEventListener('click', async () => {
+    if (fileDialogBusy) return; fileDialogBusy = true;
     try {
       const data = unwrap(await window.cronForge.importFile());
-      if (data.text) { $('#importText').value = data.text; toast('Backup loaded. Review the import to continue.'); }
-    } catch (e) { toast(e.message); }
+      if (data.text) {
+        state.importText = data.text;
+        const el = $('#importText');
+        if (el) el.value = data.text;
+        toast('Backup loaded. Review the import to continue.');
+      }
+    } catch (e) { toast(e.message); } finally { fileDialogBusy = false; }
   });
   const importGo = $('#importGo');
   if (importGo) importGo.addEventListener('click', async () => {
@@ -599,7 +677,7 @@ function bindView() {
     $('#licenseMsg').textContent = /^CF-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(v)
       ? 'The key format looks right. Activation is not available yet, so nothing was unlocked or sent anywhere.'
       : 'That does not match the expected format CF-XXXX-XXXX-XXXX.';
-    $('#licenseMsg').style.color = 'var(--muted)';
+    $('#licenseMsg').classList.add('muted-text');
   });
   for (const id of ['proGithub', 'aboutGithub']) {
     const el = document.getElementById(id);
@@ -607,15 +685,30 @@ function bindView() {
   }
 }
 
+let logsSeq = 0;
+let fileDialogBusy = false;
 async function loadLogs() {
   const sel = $('#logTimer');
   const out = $('#logOutput');
   if (!sel || !out) return;
+  const seq = ++logsSeq;
+  const unitBase = sel.value;
+  state.logTimer = unitBase;
   out.textContent = 'Loading logs...';
   try {
-    const data = unwrap(await window.cronForge.logs(sel.value));
-    out.textContent = data.text;
-  } catch (e) { out.textContent = e.message; }
+    const data = unwrap(await window.cronForge.logs(unitBase));
+    if (seq !== logsSeq) return; // a newer log request owns the output
+    state.logOutput = data.text;
+    const current = $('#logOutput');
+    if (current && $('#logTimer') && $('#logTimer').value === unitBase) {
+      current.textContent = data.text;
+    }
+  } catch (e) {
+    if (seq !== logsSeq) return;
+    state.logOutput = e.message;
+    const current = $('#logOutput');
+    if (current) current.textContent = e.message;
+  }
 }
 
 /* ---------- drawer, header, motion ---------- */
@@ -633,7 +726,27 @@ document.addEventListener('keydown', e => {
     if (editorGuard) editorGuard.close();
     else if (confirmGuard) confirmGuard();
     else if ($('#modalRoot').innerHTML) $('#modalRoot').innerHTML = '';
-    closeDrawer();
+    else closeDrawer();
+    return;
+  }
+  if (e.key === 'Tab') {
+    // Focus trap: keyboard focus must not escape a modal to the header
+    // buttons behind it (which could open a second modal over the first).
+    const scope = document.querySelector('.back-law-overlay') || $('#modalRoot');
+    if (!scope || !scope.innerHTML) return;
+    const focusable = [...scope.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]')]
+      .filter(el => el.offsetParent !== null || el === document.activeElement);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault(); first.focus();
+    } else if (!scope.contains(document.activeElement)) {
+      e.preventDefault(); first.focus();
+    }
   }
 });
 $('#refreshBtn').addEventListener('click', refresh);
@@ -659,32 +772,23 @@ function backLawConfirm({ title, body, keepLabel = 'Keep editing', discardLabel 
     overlay.setAttribute('role', 'alertdialog');
     overlay.setAttribute('aria-modal', 'true');
     overlay.setAttribute('aria-label', title);
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;' +
-      'align-items:center;justify-content:center;padding:18px;box-sizing:border-box;' +
-      'background:rgba(0,0,0,.72)';
+    overlay.className = 'back-law-overlay';
     const card = document.createElement('div');
-    card.style.cssText = 'box-sizing:border-box;width:min(440px,92vw);max-height:88vh;overflow:auto;' +
-      'background:linear-gradient(160deg,#1c1a17,#0a0a0c 55%);color:#f5efe2;' +
-      'border:1px solid #e8b33c;border-radius:16px;padding:22px;' +
-      'box-shadow:0 18px 50px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.14);' +
-      'font:15px/1.5 system-ui,sans-serif';
+    card.className = 'back-law-card';
     const h = document.createElement('h2');
     h.textContent = title;
-    h.style.cssText = 'margin:0 0 10px;font-size:19px;color:#ffd977;overflow-wrap:anywhere';
+    h.className = 'back-law-title';
     const p = document.createElement('p');
     p.textContent = body;
-    p.style.cssText = 'margin:0 0 18px;color:#e8e0cd;overflow-wrap:anywhere';
+    p.className = 'back-law-body';
     const row = document.createElement('div');
-    row.style.cssText = 'display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap';
+    row.className = 'back-law-row';
     const keep = document.createElement('button');
     keep.type = 'button'; keep.textContent = keepLabel;
-    keep.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
-      'background:transparent;color:#ffd977;border:1px solid #e8b33c;font:inherit;font-weight:600';
+    keep.className = 'back-law-keep';
     const discard = document.createElement('button');
     discard.type = 'button'; discard.textContent = discardLabel;
-    discard.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
-      'background:linear-gradient(160deg,#ff4d55,#b3001b);color:#fff;border:1px solid #ff8a90;' +
-      'font:inherit;font-weight:700;box-shadow:inset 0 1px 0 rgba(255,255,255,.35)';
+    discard.className = 'back-law-discard';
     const done = value => {
       document.removeEventListener('keydown', onKey, true);
       overlay.remove();

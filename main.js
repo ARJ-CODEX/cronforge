@@ -8,9 +8,12 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { runProcess, killTree } = require('./proc');
+const { runProcess, killTree, resolveHelperCommand, safeHelperEnv, cronRunEnv } = require('./proc');
 const { createService } = require('./service');
+const { atomicExportFile } = require('./export-file');
 const core = require('./core');
+const { pathToFileURL } = require('url');
+const INDEX_URL = pathToFileURL(path.join(__dirname, 'index.html')).href;
 
 const HOME = os.homedir();
 const DATA_DIR = process.env.CRONFORGE_DATA_DIR
@@ -18,8 +21,29 @@ const DATA_DIR = process.env.CRONFORGE_DATA_DIR
 const children = new Set();
 let win = null;
 
-function run(cmd, args, { timeoutMs = 15000 } = {}) {
-  return runProcess(cmd, args, { timeoutMs, children, env: process.env });
+function run(cmd, args, { timeoutMs = 15000, killGroupOnSettle = true, cwd = undefined } = {}) {
+  // Helpers (crontab/systemctl/journalctl) are resolved only from
+  // trusted root-owned locations with a fixed PATH: an inherited
+  // PATH must never decide which binary receives the user's crontab.
+  // The one shell command is the user's own confirmed cron line,
+  // run with cron's minimal environment instead of the desktop's.
+  const resolved = resolveHelperCommand(cmd);
+  if (!resolved) {
+    return Promise.resolve({ code: -1, out: '', missing: true,
+      err: `ENOENT: ${cmd} was not found in a trusted system location`,
+      timedOut: false, truncated: false, errTruncated: false });
+  }
+  const env = cmd === '/bin/sh' ? cronRunEnv(HOME) : safeHelperEnv();
+  return runProcess(resolved, args, { timeoutMs, children, env, killGroupOnSettle, cwd });
+}
+
+/* IPC sender guard: only this app's own window showing its own
+   index.html may call the bridge. Any other frame/page that somehow
+   gains the preload gets nothing. */
+function isTrustedSender(event) {
+  return Boolean(win && !win.isDestroyed() && event &&
+    event.sender === win.webContents &&
+    event.senderFrame && event.senderFrame.url === INDEX_URL);
 }
 
 const service = createService({ home: HOME, dataDir: DATA_DIR, run });
@@ -42,7 +66,7 @@ function backLawTrack(fn) {
   return Promise.resolve().then(fn).finally(() => { backLawBusy--; });
 }
 const backLaw = installBackLaw({
-  app, dialog, ipcMain, appName: 'CronForge',
+  app, dialog, ipcMain, appName: 'CronForge', isTrustedSender,
   runningDetail: 'A schedule change is being written. Exiting will wait for the write to finish before closing.',
   getRunning: () => backLawBusy > 0,
   cleanup: async () => {
@@ -69,9 +93,15 @@ function createWindow() {
     }
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('file://')) event.preventDefault();
-  });
+  // Only the app's own page may ever load in this window. Allowing any
+  // file:// URL would hand the preload bridge to another local page.
+  const guardNavigation = (event, url) => {
+    if (url !== INDEX_URL) event.preventDefault();
+  };
+  win.webContents.on('will-navigate', guardNavigation);
+  win.webContents.on('will-redirect', guardNavigation);
+  win.webContents.on('will-attach-webview', event => event.preventDefault());
+  win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   backLaw.guard(win);
   win.loadFile(path.join(__dirname, 'index.html'));
   const shot = process.env.CRONFORGE_SMOKE_SCREENSHOT;
@@ -109,9 +139,13 @@ function createWindow() {
 }
 
 function wrap(fn) {
-  return async (_event, payload) => {
+  return async (event, payload) => {
+    if (!isTrustedSender(event)) return { ok: false, error: 'Untrusted sender refused.' };
     try { return { ok: true, data: await fn(payload || {}) }; }
-    catch (e) { return { ok: false, error: String(e && e.message || e).slice(0, 1000) }; }
+    catch (e) {
+      return { ok: false, error: String(e && e.message || e).slice(0, 1000),
+        code: e && typeof e.code === 'string' ? e.code : undefined };
+    }
   };
 }
 function checkObject(v, what) {
@@ -143,8 +177,10 @@ function registerIpc() {
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
     if (result.canceled || !result.filePath) return { saved: false };
-    await fsp.writeFile(result.filePath, text, 'utf8');
-    return { saved: true, path: result.filePath };
+    // Atomic + read-back verified: a failed export never truncates an
+    // existing backup into a partial file.
+    const written = await atomicExportFile(result.filePath, text);
+    return { saved: true, path: written };
   }));
   ipcMain.handle('cf:import-file', wrap(async () => {
     const result = await dialog.showOpenDialog(win, {
@@ -154,8 +190,25 @@ function registerIpc() {
     });
     if (result.canceled || !result.filePaths.length) return { text: '' };
     const stat = await fsp.stat(result.filePaths[0]);
-    if (stat.size > 2_000_000) throw new Error('That file is too large to be a CronForge backup (maximum about 2 MB).');
-    return { text: await fsp.readFile(result.filePaths[0], 'utf8') };
+    if (!stat.isFile() || stat.size > 2_000_000) throw new Error('That file is too large to be a CronForge backup (maximum about 2 MB).');
+    // Read with a hard cap: the file could grow after stat, and an
+    // unbounded read of a swapped-in huge file must not exhaust memory.
+    const handle = await fsp.open(result.filePaths[0], 'r');
+    try {
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const buf = Buffer.alloc(65536);
+        const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+        if (!bytesRead) break;
+        total += bytesRead;
+        if (total > 2_000_000) {
+          throw new Error('That file is too large to be a CronForge backup (maximum about 2 MB).');
+        }
+        chunks.push(buf.subarray(0, bytesRead));
+      }
+      return { text: Buffer.concat(chunks).toString('utf8') };
+    } finally { await handle.close(); }
   }));
   ipcMain.handle('cf:explain', wrap(async payload => {
     checkObject(payload, 'Schedule');

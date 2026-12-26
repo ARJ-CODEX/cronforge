@@ -17,13 +17,13 @@ FORGE brand. Owner and author: A.R.J. Official GitHub: https://github.com/ARJ-CO
 - Automatic backup of your previous crontab and timer files before every change.
 - Run now, with confirmation and captured output for cron commands; timers start through systemd.
 - Journal log view for systemd timers. Cron has no standard per-job log, and CronForge says so instead of inventing a history.
-- Export and import of all schedules as a JSON backup. Import validates every entry, skips duplicates and never overwrites existing schedules.
+- Export and import of schedules as a JSON backup (entries validation cannot restore are listed as skipped inside the backup, with reasons). Import validates every entry, skips duplicates, never overwrites existing schedules, and restores disabled timers as disabled.
 - Search and filters by type and status, clear empty states, keyboard-friendly dialogs, reduced-motion support.
 - Fully offline. No account, no network, no administrator password.
 
 ## Safety
 
-CronForge never edits the system crontab, root jobs or system units. It only touches your own crontab (through the `crontab` command, never with a user switch) and unit files inside your own `~/.config/systemd/user` folder. If `crontab` or a systemd user session is unavailable, the affected actions fail closed with a clear message and nothing is changed.
+CronForge never edits the system crontab, root jobs or system units. It only touches your own crontab (through the `crontab` command, never with a user switch) and unit files inside your own `~/.config/systemd/user` folder. If `crontab` or a systemd user session is unavailable, the affected actions fail closed with a clear message and nothing is changed. Helpers are run only from trusted root-owned system locations with a fixed PATH, and symlinked, other-owned or world-writable unit files/folders are refused. Invalid or unrecognized crontab lines and environment assignments are preserved verbatim, disclosed in the app, and listed as skipped in backups instead of being silently dropped; an unescaped `%` in a cron command is refused (escape it as `\%`), because cron would rewrite it into a newline.
 
 Your schedules stay in the standard places, not in a private database, so they keep working if you stop using CronForge.
 
@@ -32,7 +32,7 @@ Your schedules stay in the standard places, not in a private database, so they k
 Native Linux x86_64 only; there is no web or PWA version.
 
 - `.deb`: install the package from the release with your package manager.
-- AppImage: make it executable (`chmod +x CronForge-1.0.2-linux-x86_64.AppImage`) and run it.
+- AppImage: make it executable (`chmod +x CronForge-1.0.3-linux-x86_64.AppImage`) and run it.
 
 Builds are unsigned. Verify the SHA256 checksum from `SHA256SUMS` in the release before installing.
 
@@ -61,7 +61,7 @@ After you confirm Exit, CronForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download CronForge 1.0.2 (AppImage or .deb, Linux x86_64, unsigned) from
+Download CronForge 1.0.3 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/cronforge/releases — verify your download
 against the published `SHA256SUMS` before installing.
