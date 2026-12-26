@@ -88,7 +88,7 @@ function createWindow() {
   });
   win.removeMenu();
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url === 'https://github.com/ARJ-CODEX' || url === 'https://github.com/ARJ-CODEX/cronforge') {
+    if (['https://github.com/ARJ-CODEX', 'https://github.com/ARJ-CODEX/cronforge', 'https://arj-apps.pages.dev', 'https://arj-donate.pages.dev'].includes(url)) {
       shell.openExternal(url);
     }
     return { action: 'deny' };

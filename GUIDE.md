@@ -1,6 +1,6 @@
 # CronForge User Guide
 
-Version 1.0.3. Download: https://github.com/ARJ-CODEX/cronforge/releases
+Version 1.0.4. Download: https://github.com/ARJ-CODEX/cronforge/releases
 
 CronForge by A.R.J — FORGE scheduler manager for Ubuntu and Linux.
 Official GitHub: https://github.com/ARJ-CODEX — repository: https://github.com/ARJ-CODEX/cronforge
@@ -63,7 +63,7 @@ CronForge is a native Linux desktop app for Ubuntu and compatible distributions,
 
 ## Pro and sponsor
 
-The free version is complete for managing schedules. A Pro and sponsor path is prepared in the Pro view as architecture only: no checkout, price or wallet is active until A.R.J publishes official details, and CronForge will never show a fake payment flow.
+The free version is complete for managing schedules. A Pro path is prepared as architecture only: no Pro checkout, price, or license activation is active in this release, and CronForge will never show a fake payment flow. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
 
 ## Contributor credit
 

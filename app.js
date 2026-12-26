@@ -534,7 +534,7 @@ function proView() {
     </article>
     <article class="card">
       <h3>CronForge Pro</h3>
-      <p class="explain">A Pro path is prepared as architecture only. No checkout, price or payment wallet is active until A.R.J publishes official details. CronForge will never show a fake payment flow.</p>
+      <p class="explain">A Pro path is prepared as architecture only. No Pro checkout, price, or license activation is active in this release. CronForge will never show a fake payment flow.</p>
       <span class="badge">NOT YET AVAILABLE</span>
       <label class="field field-spaced">License key
         <input type="text" id="licenseKey" placeholder="CF-XXXX-XXXX-XXXX" autocomplete="off" value="${esc(state.licenseKey)}">
@@ -544,19 +544,16 @@ function proView() {
     </article>
     <article class="card">
       <h3>Sponsor</h3>
-      <p class="explain">Sponsor details will be published by A.R.J through the official GitHub account when they are ready. Until then there is nothing to pay and no address to copy.</p>
-      <div class="actions"><button class="btn" id="proGithub">Open official GitHub</button></div>
+      <p class="explain">You can support A.R.J voluntarily through the coffee icon in this app, which opens the official donate page. No feature is locked behind a donation.</p>
     </article>
   </div>`;
 }
 
 function aboutView() {
   return `<div class="prose">
-    <h3>CronForge 1.0.3</h3>
+    <h3>CronForge 1.0.4</h3>
     <p>A friendly scheduler manager for Ubuntu and Linux desktops: your personal crontab and systemd user timers, with plain-English explanations, exact previews before every write, and automatic backups.</p>
     <p>Owner and author: <strong>A.R.J</strong>. FORGE brand.</p>
-    <p>Official GitHub: github.com/ARJ-CODEX<br>Repository: https://github.com/ARJ-CODEX/cronforge</p>
-    <div class="actions"><button class="btn gold" id="aboutGithub">Open repository</button></div>
     <h3>Safety summary</h3>
     <p>Only your own crontab and your user unit folder are ever touched. System schedules and root jobs are never edited. Confirmations expire after 5 minutes, work once, and are refused if the underlying data changed after the preview. CronForge works fully offline.</p>
     <h3>License</h3>
@@ -679,10 +676,6 @@ function bindView() {
       : 'That does not match the expected format CF-XXXX-XXXX-XXXX.';
     $('#licenseMsg').classList.add('muted-text');
   });
-  for (const id of ['proGithub', 'aboutGithub']) {
-    const el = document.getElementById(id);
-    if (el) el.addEventListener('click', () => window.cronForge.openGithub());
-  }
 }
 
 let logsSeq = 0;

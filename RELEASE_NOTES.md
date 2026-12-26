@@ -1,3 +1,26 @@
+# CronForge 1.0.4
+
+Icon-update release by A.R.J. Native Linux desktop application: AppImage and
+.deb (x64), unsigned; verify downloads against SHA256SUMS.
+
+- Updated the A.R.J link icons in the menu (GitHub, apps home, and donate),
+  with the apps-home icon showing the complete A/J mark inside its circle.
+- The free version is complete and no feature is locked. No Pro checkout or
+  license activation is active in this release. You can support A.R.J
+  voluntarily through the coffee icon in the app, which opens the official
+  donate page: https://arj-donate.pages.dev. No feature is locked behind a
+  donation.
+- Existing settings and user data are preserved.
+
+## Assets
+
+- `CronForge-1.0.4-linux-x86_64.AppImage`
+- `CronForge-1.0.4-linux-amd64.deb`
+- `RELEASE_NOTES.md`
+- `SHA256SUMS`
+
+---
+
 # CronForge 1.0.3
 
 Hardening release by A.R.J. Native Linux desktop application: AppImage and
