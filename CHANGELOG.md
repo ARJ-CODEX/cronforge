@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.5
+
+- Removed the "By A.R.J" credit text from the interface. The three circular A.R.J link icons (GitHub, A.R.J apps home, and the coffee donate icon) and © A.R.J remain in the menu footer, with no bottom footer bar.
+- Existing settings and user data are preserved. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
 ## 1.0.4 — 2026-12-26
 
 - Updated the A.R.J link icons in the menu (GitHub, apps home, and donate), with the apps-home icon showing the complete A/J mark inside its circle.

@@ -32,7 +32,7 @@ Your schedules stay in the standard places, not in a private database, so they k
 Native Linux x86_64 only; there is no web or PWA version.
 
 - `.deb`: install the package from the release with your package manager.
-- AppImage: make it executable (`chmod +x CronForge-1.0.4-linux-x86_64.AppImage`) and run it.
+- AppImage: make it executable (`chmod +x CronForge-1.0.5-linux-x86_64.AppImage`) and run it.
 
 Builds are unsigned. Verify the SHA256 checksum from `SHA256SUMS` in the release before installing.
 
@@ -50,6 +50,10 @@ The free version is complete for managing schedules. A Pro path is prepared as a
 
 Proprietary A.R.J license. See [LICENSE](LICENSE).
 
+## Version 1.0.5 — credit-text update
+
+Removed the "By A.R.J" credit text from the interface. The three circular A.R.J link icons (GitHub, A.R.J apps home, and the coffee donate icon) and © A.R.J remain in the menu footer, with no bottom footer bar. Existing settings and user data are preserved. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
+
 ## Version 1.0.1 — closing and unsaved changes
 
 Closing the CronForge window always asks **Stay** or **Exit** first, so the
@@ -61,7 +65,7 @@ After you confirm Exit, CronForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download CronForge 1.0.4 (AppImage or .deb, Linux x86_64, unsigned) from
+Download CronForge 1.0.5 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/cronforge/releases — verify your download
 against the published `SHA256SUMS` before installing.

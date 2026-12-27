@@ -1,8 +1,8 @@
 # CronForge User Guide
 
-Version 1.0.4. Download: https://github.com/ARJ-CODEX/cronforge/releases
+Version 1.0.5. Download: https://github.com/ARJ-CODEX/cronforge/releases
 
-CronForge by A.R.J — FORGE scheduler manager for Ubuntu and Linux.
+CronForge — FORGE scheduler manager for Ubuntu and Linux.
 Official GitHub: https://github.com/ARJ-CODEX — repository: https://github.com/ARJ-CODEX/cronforge
 
 ## What CronForge does
