@@ -46,7 +46,16 @@ function isTrustedSender(event) {
     event.senderFrame && event.senderFrame.url === INDEX_URL);
 }
 
-const service = createService({ home: HOME, dataDir: DATA_DIR, run });
+const service = createService({ home: HOME, dataDir: DATA_DIR, run,
+  // Failure notification and overlap locks shell out to these two
+  // helpers at job time by their exact /usr/bin paths (the wrapper
+  // and template unit hard-code them), so availability must check
+  // those exact paths: a copy only in /bin or /usr/local/bin would
+  // report "available" while every wrapped job failed to start.
+  // Only a trusted root-owned copy counts, and a missing one is
+  // disclosed instead of silently never notifying.
+  notifySendAvailable: resolveHelperCommand('/usr/bin/notify-send') !== null,
+  flockAvailable: resolveHelperCommand('/usr/bin/flock') !== null });
 
 function killChildren() {
   /* Quit path: signal whole process groups. The old unref()ed SIGKILL
@@ -88,7 +97,7 @@ function createWindow() {
   });
   win.removeMenu();
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (['https://github.com/ARJ-CODEX', 'https://github.com/ARJ-CODEX/cronforge', 'https://arj-apps.pages.dev', 'https://arj-donate.pages.dev'].includes(url)) {
+    if (['https://github.com/ARJ-CODEX', 'https://github.com/ARJ-CODEX/', 'https://github.com/ARJ-CODEX/cronforge', 'https://github.com/ARJ-CODEX/cronforge/', 'https://arj-apps.pages.dev', 'https://arj-apps.pages.dev/', 'https://arj-donate.pages.dev', 'https://arj-donate.pages.dev/'].includes(url)) {
       shell.openExternal(url);
     }
     return { action: 'deny' };

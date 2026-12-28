@@ -26,7 +26,8 @@ function stamp(d = new Date()) {
 function err(message, code) { const e = new Error(message); e.code = code || 'SERVICE'; return e; }
 
 function createService({ home, dataDir, run, now = () => Date.now(),
-  uid = (typeof process.getuid === 'function' ? process.getuid() : null) }) {
+  uid = (typeof process.getuid === 'function' ? process.getuid() : null),
+  notifySendAvailable = null, flockAvailable = null }) {
   if (!home || !dataDir || typeof run !== 'function') throw new Error('service requires home, dataDir and run');
   const userUnitDir = path.join(home, '.config', 'systemd', 'user');
   const backupDir = path.join(dataDir, 'backups');
@@ -215,8 +216,18 @@ function createService({ home, dataDir, run, now = () => Date.now(),
         randomizedDelaySec: core.parseRandomizedDelaySec(
           t.Timer && !Array.isArray(t.Timer.RandomizedDelaySec)
             ? t.Timer.RandomizedDelaySec : '') || 0,
+        environment: core.parseServiceEnvironment(serviceText).list,
+        notifyOnFailure: Boolean(s.Unit) &&
+          s.Unit.OnFailure === `cronforge-notify@${unitBase}.service`,
+        lastResult: null, lastExitStatus: null, lastStart: null,
+        lastTrigger: null,
         extraDirectives: core.timerUnitExtras(timerText, serviceText, unitBase),
         enabled: null, // filled from systemctl when available
+        // A hand-written unit name CronForge validation refuses
+        // (uppercase, underscores, @) is shown read-only instead of
+        // offering actions that can only fail validation.
+        unsupported: (() => { try { core.validateUnitBase(unitBase); return false; }
+          catch { return true; } })(),
         explanation, nextRun, timerText, serviceText, hasService: Boolean(serviceText),
         fingerprint: sha(timerText + '\0' + serviceText),
       });
@@ -230,8 +241,8 @@ function createService({ home, dataDir, run, now = () => Date.now(),
 
   async function snapshot() {
     const [cron, sysd, timerFiles] = await Promise.all([readCrontab(), systemdStatus(), listTimerFiles()]);
-    const parsedCron = cron.available ? core.parseCrontab(cron.text)
-      : { entries: [], otherLines: [] };
+    const parsedCron = cron.available ? core.parseCrontab(cron.text, { detailLimit: 5000 })
+      : { entries: [], otherLines: [], envEntries: [] };
     // A crontab can hold tens of thousands of entries inside the read
     // cap; rendering all of them would hang the window. Show the first
     // 5,000 and disclose the rest (mutations still preserve every line,
@@ -261,8 +272,40 @@ function createService({ home, dataDir, run, now = () => Date.now(),
       for (let i = 0; i < timers.length; i += 16) {
         await Promise.all(timers.slice(i, i + 16).map(async t => {
           if (t.unreadable) return;
-          const r = await run('systemctl', ['--user', 'is-enabled', `${t.unitBase}.timer`], { timeoutMs: 8000 });
-          const v = (r.out || '').trim();
+          let v = '';
+          // Failure/missed awareness: the service's last result and the
+          // timer's last trigger, straight from systemd. A failed read
+          // leaves these unknown (null), never a guessed "success".
+          const shown = await run('systemctl', ['--user', 'show',
+            `${t.unitBase}.service`, `${t.unitBase}.timer`,
+            '-p', 'Id', '-p', 'Result', '-p', 'ExecMainStatus',
+            '-p', 'ExecMainStartTimestamp', '-p', 'LastTriggerUSec',
+            '-p', 'UnitFileState'],
+            { timeoutMs: 8000 });
+          if (shown.code === 0 && shown.out) {
+            const parseTs = value => {
+              const text = String(value || '').trim();
+              if (!text || text === 'n/a') return null;
+              const when = new Date(text);
+              return Number.isNaN(when.getTime()) ? null : when.toISOString();
+            };
+            for (const block of core.parseSystemctlShow(shown.out)) {
+              if (block.Id === `${t.unitBase}.service`) {
+                t.lastResult = block.Result || null;
+                t.lastExitStatus = block.ExecMainStatus != null && block.ExecMainStatus !== ''
+                  ? block.ExecMainStatus : null;
+                t.lastStart = parseTs(block.ExecMainStartTimestamp);
+                if (!t.lastStart) { t.lastResult = null; t.lastExitStatus = null; }
+              } else if (block.Id === `${t.unitBase}.timer`) {
+                t.lastTrigger = parseTs(block.LastTriggerUSec);
+                if (block.UnitFileState) v = block.UnitFileState.trim();
+              }
+            }
+          }
+          if (!v) {
+            const r = await run('systemctl', ['--user', 'is-enabled', `${t.unitBase}.timer`], { timeoutMs: 8000 });
+            v = (r.out || '').trim();
+          }
           t.enabled = (v === 'enabled' || v === 'enabled-runtime') ? true
             : v === 'disabled' ? false : null;
           t.enabledState = v || 'unknown';
@@ -273,12 +316,37 @@ function createService({ home, dataDir, run, now = () => Date.now(),
         if (!t.unreadable) { t.enabled = null; t.enabledState = 'unknown (no user session)'; }
       }
     }
+    let notifyTemplateState = null;
+    if (timers.some(t => t.notifyOnFailure)) {
+      try {
+        const templateText = await readUnitFile(
+          path.join(userUnitDir, core.NOTIFY_TEMPLATE_UNIT));
+        notifyTemplateState = templateText === core.buildNotifyTemplateUnit()
+          ? 'ok' : 'present with different content';
+      } catch (e) {
+        notifyTemplateState = e && e.code === 'ENOENT' ? 'missing' : 'unreadable';
+      }
+    }
     return {
       cronAvailable: cron.available, cronMessage: cron.message,
       systemdAvailable: sysd.available, systemdMessage: sysd.message,
       cronEntries, timers, externalTimers,
       cronOtherLines: parsedCron.otherLines,
       cronOtherCount: parsedCron.otherLines.length,
+      cronEnv: parsedCron.envEntries || [],
+      cronEnvCount: (parsedCron.envEntries || []).length,
+      cronInvalidCount: parsedCron.otherLines.filter(o => o.kind !== 'env').length,
+      notifySendAvailable, flockAvailable,
+      analysis: core.analyzeSchedules([...cronEntries, ...timers, ...externalTimers], {
+        cronEnv: parsedCron.envEntries || [],
+        notifySendAvailable, flockAvailable, notifyTemplateState,
+        incomplete: {
+          cronTruncated: cronTruncatedCount,
+          timersTruncated: timerFiles.truncatedCount || 0,
+          external: externalTimers.length,
+        },
+      }),
+      notifyTemplateState,
       cronTruncatedCount,
       timersTruncatedCount: timerFiles.truncatedCount || 0,
       userUnitDir, backupDir,
@@ -350,11 +418,23 @@ function createService({ home, dataDir, run, now = () => Date.now(),
     if (!input || typeof input !== 'object') throw err('Schedule details are missing.');
     const name = core.validateName(input.name);
     core.parseCronExpression(input.schedule);
+    const lock = input.lock === true;
+    const notify = input.notify === true;
+    if (notify && notifySendAvailable === false) {
+      throw err('Failure notification needs /usr/bin/notify-send, which was not found on this computer. Install the libnotify-bin package, then enable notification. Nothing was changed.');
+    }
+    if (lock && flockAvailable === false) {
+      throw err('The overlap lock needs /usr/bin/flock, which was not found on this computer. Install the util-linux package, then enable the lock. Nothing was changed.');
+    }
     return { name, schedule: core.normalizeCronSchedule(input.schedule),
-      command: core.validateCronCommand(input.command), enabled: input.enabled !== false };
+      command: core.wrapCronCommand(input.command, { name, lock, notify }),
+      lock, notify, enabled: input.enabled !== false };
   }
   function validateTimerInput(input) {
     if (!input || typeof input !== 'object') throw err('Timer details are missing.');
+    if (input.notifyOnFailure === true && notifySendAvailable === false) {
+      throw err('Failure notification needs /usr/bin/notify-send, which was not found on this computer. Install the libnotify-bin package, then enable notification. Nothing was changed.');
+    }
     return {
       unitBase: core.validateUnitBase(input.unitBase),
       description: core.validateDescription(input.description) || core.validateName(input.name || input.unitBase),
@@ -363,6 +443,10 @@ function createService({ home, dataDir, run, now = () => Date.now(),
       workingDirectory: core.validateWorkingDirectory(input.workingDirectory),
       persistent: input.persistent !== false,
       randomizedDelaySec: core.validateRandomizedDelaySec(input.randomizedDelaySec),
+      environment: Array.isArray(input.environment)
+        ? core.validateEnvironmentList(input.environment)
+        : core.parseEnvironmentText(input.environmentText || ''),
+      notifyOnFailure: input.notifyOnFailure === true,
     };
   }
 
@@ -373,8 +457,42 @@ function createService({ home, dataDir, run, now = () => Date.now(),
 
     if (kind.startsWith('cron-') || kind === 'import') {
       const cron = await readCrontab();
-      if (!cron.available) throw err(cron.message);
+      // Import is not blocked by a missing crontab command: its timers
+      // can still be restored, with the cron part disclosed as skipped
+      // in the preview instead of refusing the whole backup.
+      if (!cron.available && kind !== 'import') throw err(cron.message);
       const base = sha(cron.text);
+      if (kind === 'cron-env-create' || kind === 'cron-env-update' ||
+          kind === 'cron-env-delete') {
+        const parsed = core.parseCrontab(cron.text, { detailLimit: 0 });
+        if (kind === 'cron-env-create') {
+          const name = core.validateEnvName(action.name);
+          const line = core.serializeEnvAssignment(name, action.value);
+          const newText = core.applyEnvMutation(cron.text,
+            { kind: 'create', name, value: action.value });
+          return makePlan(kind, 'Add environment assignment',
+            `This exact line will be added at the top of your user crontab, so it applies to every schedule below it:\n\n${line}\n\nEnvironment assignments affect the jobs below them. Your current crontab is backed up first.${core.EXPORTABLE_ENV_NAMES.includes(name) ? '' : '\n\nNote: this name is not carried in CronForge backups, so a backup will list it as skipped instead of copying its value into a file.'}`,
+            { newText }, base);
+        }
+        const lineIndex = Number(action.lineIndex);
+        if (!Number.isInteger(lineIndex) || lineIndex < 0) throw err('Environment reference is invalid.');
+        const target = parsed.envEntries.find(e => e.lineIndex === lineIndex);
+        if (!target) throw err('That environment assignment no longer exists in your crontab. Refresh and try again.');
+        if (kind === 'cron-env-delete') {
+          const newText = core.applyEnvMutation(cron.text,
+            { kind: 'delete', lineIndex, expectedRaw: target.raw });
+          return makePlan(kind, 'Delete environment assignment',
+            `This exact line will be removed from your user crontab:\n\n${target.raw}\n\nIt currently reaches ${target.appliesTo} schedule(s) below it; those jobs will fall back to cron defaults. Your current crontab is backed up first.`,
+            { newText }, base);
+        }
+        const name = core.validateEnvName(action.name);
+        const line = core.serializeEnvAssignment(name, action.value);
+        const newText = core.applyEnvMutation(cron.text,
+          { kind: 'update', lineIndex, name, value: action.value, expectedRaw: target.raw });
+        return makePlan(kind, 'Save environment assignment',
+          `In your user crontab, this line:\n\n${target.raw}\n\nwill be replaced in place with exactly:\n\n${line}\n\nIt stays in the same position, so it keeps reaching the same ${target.appliesTo} schedule(s) below it. Your current crontab is backed up first.`,
+          { newText }, base);
+      }
       if (kind === 'cron-create') {
         const entry = validateCronEntryInput(action.entry);
         const newText = core.applyCronMutation(cron.text, { kind: 'create', entry });
@@ -385,7 +503,7 @@ function createService({ home, dataDir, run, now = () => Date.now(),
       if (kind === 'cron-update' || kind === 'cron-delete' || kind === 'cron-toggle' || kind === 'cron-run') {
         const lineIndex = Number(action.lineIndex);
         if (!Number.isInteger(lineIndex) || lineIndex < 0) throw err('Schedule reference is invalid.');
-        const { entries } = core.parseCrontab(cron.text);
+        const { entries } = core.parseCrontab(cron.text, { detailLimit: 0 });
         const target = entries.find(e => e.lineIndex === lineIndex);
         if (!target) throw err('That schedule no longer exists in your crontab. Refresh and try again.');
         if (kind === 'cron-run') {
@@ -417,30 +535,68 @@ function createService({ home, dataDir, run, now = () => Date.now(),
       }
       if (kind === 'import') {
         const imported = core.parseImport(action.text);
-        const existing = core.parseCrontab(cron.text).entries;
+        const existing = cron.available ? core.parseCrontab(cron.text, { detailLimit: 0 }).entries : [];
         const existingKeys = new Set(existing.map(e => `${e.schedule}\0${e.command}`));
         // Dedupe against the crontab AND within the backup itself, or a
         // backup listing one job twice would install it twice.
-        const toAdd = imported.cron.filter(e => {
+        const toAdd = !cron.available ? [] : imported.cron.filter(e => {
           const key = `${e.schedule}\0${e.command}`;
           if (existingKeys.has(key)) return false;
           existingKeys.add(key);
           return true;
         });
         const skipped = imported.cron.length - toAdd.length;
+        const existingEnvNames = new Set(
+          (cron.available ? core.parseCrontab(cron.text, { detailLimit: 0 }).envEntries : []).map(e => e.name));
+        const envToAdd = !cron.available ? [] : (imported.cronEnv || [])
+          .filter(e => !existingEnvNames.has(e.name));
+        const envSkipped = (imported.cronEnv || []).length - envToAdd.length;
         let newText = cron.text;
         for (const entry of toAdd) newText = core.applyCronMutation(newText, { kind: 'create', entry });
+        // Environment lines go at the top (applyEnvMutation create), in
+        // reverse so the backup order is preserved in the crontab.
+        for (const env of [...envToAdd].reverse()) {
+          newText = core.applyEnvMutation(newText,
+            { kind: 'create', name: env.name, value: env.value });
+        }
         const timerFiles = await listTimerFiles();
         const existingUnits = new Set(timerFiles.map(t => t.unitBase));
         const timersToAdd = imported.timers.filter(t => !existingUnits.has(t.unitBase));
         const timersSkipped = imported.timers.length - timersToAdd.length;
-        if (!toAdd.length && !timersToAdd.length) {
-          throw err(`Nothing to import: every schedule in the backup already exists (${skipped} cron, ${timersSkipped} timers skipped as duplicates).`);
+        if (!toAdd.length && !timersToAdd.length && !envToAdd.length) {
+          throw err(!cron.available
+            ? `Nothing to import: the backup's timer(s) already exist (${timersSkipped} skipped as duplicates) and its cron schedule(s) cannot be imported right now. ${cron.message}`
+            : `Nothing to import: every schedule in the backup already exists (${skipped} cron, ${timersSkipped} timers, ${envSkipped} environment assignments skipped as duplicates).`);
         }
         const sysd = timersToAdd.length ? await systemdStatus() : { available: true };
+        let importTemplateDiffers = false;
+        if (timersToAdd.some(t => t.notifyOnFailure)) {
+          try {
+            const existingTemplate = await readUnitFile(
+              path.join(userUnitDir, core.NOTIFY_TEMPLATE_UNIT));
+            importTemplateDiffers =
+              existingTemplate !== core.buildNotifyTemplateUnit();
+          } catch (e) {
+            if (!(e && e.code === 'ENOENT')) importTemplateDiffers = true;
+          }
+        }
         const previewLines = [
-          `Import will add ${toAdd.length} cron schedule(s) and ${timersToAdd.length} systemd timer(s).`,
-          `Duplicates skipped: ${skipped} cron, ${timersSkipped} timers. Existing schedules are never overwritten.`,
+          `Import will add ${toAdd.length} cron schedule(s), ${timersToAdd.length} systemd timer(s) and ${envToAdd.length} environment assignment(s) at the top of your crontab.`,
+          `Duplicates skipped: ${skipped} cron, ${timersSkipped} timers, ${envSkipped} environment assignments. Existing schedules and assignments are never overwritten.`,
+          ...(!cron.available
+            ? [`Warning: your crontab cannot be read or changed right now (${cron.message}) The cron schedule(s) and environment assignment(s) in this backup will NOT be imported; only the timer(s) below will be.`]
+            : []),
+          ...(timersToAdd.some(t => t.notifyOnFailure)
+            ? ['Timers with failure notification use the shared cronforge-notify@.service template unit in your user unit folder; it is created if missing and never overwritten if it already exists with different content.']
+            : []),
+          ...(importTemplateDiffers
+            ? ['Warning: that template unit already exists with different content or cannot be read, so timers with failure notification in this backup will NOT be written; the other schedules will still be imported.']
+            : []),
+          ...((timersToAdd.some(t => t.notifyOnFailure) ||
+               toAdd.some(e => core.unwrapCronCommand(e.command).notify)) &&
+              notifySendAvailable === false
+            ? ['Warning: /usr/bin/notify-send was not found on this computer, so failure notifications in this backup cannot appear until the libnotify-bin package is installed. The schedules themselves will still run.']
+            : []),
           ...(imported.skipped && imported.skipped.length
             ? [`Note: this backup itself excluded ${imported.skipped.length} schedule(s) that could not be made importable when it was exported (${imported.skipped.map(s => s.label).join(', ')}). They are not in this import.`]
             : []),
@@ -448,13 +604,17 @@ function createService({ home, dataDir, run, now = () => Date.now(),
             ? ['Warning: no systemd user session is available right now, so the timer(s) below will NOT be written; only the cron schedules will be imported.']
             : []),
           '',
+          ...envToAdd.map(e => core.serializeEnvAssignment(e.name, e.value)),
           ...toAdd.flatMap(e => core.cronEntryLines(e)),
-          ...timersToAdd.flatMap(t => [`--- ${t.unitBase}.timer (${t.enabled === false ? 'restored disabled, not enabled' : 'enabled and started after import'}) ---`, core.buildTimerUnit(t).trimEnd(), `--- ${t.unitBase}.service ---`, core.buildServiceUnit(t).trimEnd()]),
+          ...timersToAdd.flatMap(t => [`--- ${t.unitBase}.timer (${t.enabled === true ? 'enabled and started after import' : t.enabled === false ? 'restored disabled, not enabled' : 'restored not enabled: its enabled status was unknown in the backup, so CronForge will not switch it on'}) ---`, core.buildTimerUnit(t).trimEnd(), `--- ${t.unitBase}.service ---`, core.buildServiceUnit(t).trimEnd()]),
           '',
-          'Your current crontab is backed up first.',
+          (toAdd.length || envToAdd.length)
+            ? 'Your current crontab is backed up first.'
+            : 'Your crontab is not changed by this import.',
         ];
         return makePlan(kind, 'Import backup', previewLines.join('\n'),
-          { newText, timersToAdd }, base);
+          { newText, timersToAdd,
+            cronChanged: Boolean(toAdd.length || envToAdd.length) }, base);
       }
     }
 
@@ -467,8 +627,10 @@ function createService({ home, dataDir, run, now = () => Date.now(),
         try { return await readUnitFile(p); }
         catch (e) { if (e && e.code === 'ENOENT') return ''; throw e; }
       };
-      const [oldTimer, oldService] = await Promise.all([readOrEmpty(timerPath), readOrEmpty(servicePath)]);
-      const base = sha(oldTimer + '\0' + oldService);
+      const notifyTemplatePath = path.join(userUnitDir, core.NOTIFY_TEMPLATE_UNIT);
+      const [oldTimer, oldService, oldNotifyTemplate] = await Promise.all([
+        readOrEmpty(timerPath), readOrEmpty(servicePath), readOrEmpty(notifyTemplatePath)]);
+      const base = sha(oldTimer + '\0' + oldService + '\0' + oldNotifyTemplate);
       if (kind === 'timer-create' || kind === 'timer-update') {
         if (!sysd.available) throw err(sysd.message);
         const entry = validateTimerInput(action.entry);
@@ -485,9 +647,17 @@ function createService({ home, dataDir, run, now = () => Date.now(),
         }
         const timerText = core.buildTimerUnit(entry);
         const serviceText = core.buildServiceUnit(entry);
+        let notifyTemplateText = '';
+        if (entry.notifyOnFailure) {
+          notifyTemplateText = core.buildNotifyTemplateUnit();
+          if (oldNotifyTemplate && oldNotifyTemplate !== notifyTemplateText) {
+            throw err(`The shared failure-notification unit ${core.NOTIFY_TEMPLATE_UNIT} already exists in your user unit folder with different content, so CronForge will not overwrite it. Review it in a terminal, or save this timer without failure notification. Nothing was changed.`);
+          }
+        }
         return makePlan(kind, kind === 'timer-create' ? 'Create systemd timer' : 'Save systemd timer',
-          `These exact files will be written in your user unit folder:\n\n--- ${timerPath} ---\n${timerText}\n--- ${servicePath} ---\n${serviceText}\n${core.explainOnCalendar(entry.onCalendar)}\nThen systemd is asked to reload your user units${kind === 'timer-create' ? ' and the timer is enabled and started' : '; if the timer is currently active it is restarted so the new schedule takes effect immediately'}. Existing files are backed up first.`,
-          { entry, timerText, serviceText, enableAfter: kind === 'timer-create' }, base);
+          `These exact files will be written in your user unit folder:\n\n--- ${timerPath} ---\n${timerText}\n--- ${servicePath} ---\n${serviceText}${entry.notifyOnFailure && !oldNotifyTemplate ? `\n--- ${notifyTemplatePath} (shared failure-notification template, created once) ---\n${notifyTemplateText}` : ''}\n${core.explainOnCalendar(entry.onCalendar)}${entry.notifyOnFailure ? '\nIf this timer fails, a desktop notification is shown even while CronForge is closed.' : ''}\nThen systemd is asked to reload your user units${kind === 'timer-create' ? ' and the timer is enabled and started' : '; if the timer is currently active it is restarted so the new schedule takes effect immediately'}. Existing files are backed up first.`,
+          { entry, timerText, serviceText, notifyTemplateText,
+            enableAfter: kind === 'timer-create' }, base);
       }
       // Run-now included: only timers in the user unit folder may be
       // started, never an arbitrary unit name from the renderer.
@@ -495,7 +665,7 @@ function createService({ home, dataDir, run, now = () => Date.now(),
       if (kind === 'timer-delete') {
         if (!sysd.available) throw err(sysd.message);
         return makePlan(kind, 'Delete systemd timer',
-          `The timer ${unitBase}.timer will be disabled and stopped, then these exact files will be removed:\n\n--- ${timerPath} ---\n${oldTimer}\n--- ${servicePath} ---\n${oldService || '(no paired service file)'}\nBackups are saved first.`,
+          `The timer ${unitBase}.timer will be disabled and stopped, then these exact files will be removed:\n\n--- ${timerPath} ---\n${oldTimer}\n--- ${servicePath} ---\n${oldService || '(no paired service file)'}${oldService.includes('OnFailure=cronforge-notify@') ? '\nThe shared cronforge-notify@.service template unit stays in place, because other timers may use it.' : ''}\nBackups are saved first.`,
           { unitBase }, base);
       }
       if (kind === 'timer-toggle') {
@@ -574,9 +744,14 @@ function createService({ home, dataDir, run, now = () => Date.now(),
     const p = takePlan(token);
     const kind = p.kind;
     if (kind.startsWith('cron-') || kind === 'import') {
-      const cron = await readCrontab();
+      // A timers-only import does not read, fingerprint or reinstall
+      // the crontab at all, so a missing crontab command cannot block
+      // restoring timers (the preview disclosed the skipped cron part).
+      const cronUntouched = kind === 'import' && !p.payload.cronChanged;
+      const cron = cronUntouched ? { available: true, text: '' }
+        : await readCrontab();
       if (!cron.available) throw err(cron.message);
-      if (sha(cron.text) !== p.baseFingerprint) {
+      if (!cronUntouched && sha(cron.text) !== p.baseFingerprint) {
         throw err('Your crontab changed after the preview was shown, so nothing was written. Refresh and review the change again.');
       }
       if (kind === 'cron-run') {
@@ -591,16 +766,45 @@ function createService({ home, dataDir, run, now = () => Date.now(),
             return (full.length > 20000 || r.truncated
               ? full.slice(0, 20000) + '\n[output truncated]' : full) || '(no output)'; })() };
       }
-      const backup = await installCrontab(p.payload.newText, cron.text);
+      const backup = cronUntouched ? null
+        : await installCrontab(p.payload.newText, cron.text);
       let extra = '';
       if (kind === 'import' && p.payload.timersToAdd && p.payload.timersToAdd.length) {
         const sysd = await systemdStatus();
         if (!sysd.available) {
-          extra = ` Cron schedules were imported, but ${p.payload.timersToAdd.length} timer(s) were not written because no systemd user session is available.`;
+          extra = cronUntouched
+            ? ` ${p.payload.timersToAdd.length} timer(s) were not written because no systemd user session is available.`
+            : ` Cron schedules were imported, but ${p.payload.timersToAdd.length} timer(s) were not written because no systemd user session is available.`;
         } else {
           const importProblems = [];
           const written = [];
+          // Shared failure-notification template: create it if missing,
+          // never overwrite a different existing one. If it cannot be
+          // used, notify timers are skipped with a disclosed reason
+          // instead of being written pointing at a broken template.
+          let notifyTemplateUsable = true;
+          if (p.payload.timersToAdd.some(t => t.notifyOnFailure)) {
+            const templatePath = path.join(userUnitDir, core.NOTIFY_TEMPLATE_UNIT);
+            let existingTemplate = '';
+            try { existingTemplate = await readUnitFile(templatePath); }
+            catch (e) { if (!(e && e.code === 'ENOENT')) notifyTemplateUsable = false; }
+            if (notifyTemplateUsable && existingTemplate &&
+                existingTemplate !== core.buildNotifyTemplateUnit()) {
+              notifyTemplateUsable = false;
+            }
+            if (notifyTemplateUsable && !existingTemplate) {
+              try {
+                await atomicWrite(templatePath, core.buildNotifyTemplateUnit());
+                const back = await fsp.readFile(templatePath, 'utf8').catch(() => null);
+                if (back !== core.buildNotifyTemplateUnit()) notifyTemplateUsable = false;
+              } catch { notifyTemplateUsable = false; }
+            }
+          }
           for (const t of p.payload.timersToAdd) {
+            if (t.notifyOnFailure && !notifyTemplateUsable) {
+              importProblems.push(`${t.unitBase} (not written: the shared failure-notification template unit already exists with different content or could not be written)`);
+              continue;
+            }
             // A timer created after the preview must never be
             // overwritten by the import (the crontab fingerprint does
             // not cover unit files).
@@ -629,8 +833,10 @@ function createService({ home, dataDir, run, now = () => Date.now(),
           // knows the new units when enable --now runs.
           await daemonReload().catch(e => { extra += ` ${e.message}`; });
           for (const t of written) {
-            // A timer that was disabled in the backup stays disabled.
-            if (t.enabled === false) continue;
+            // Only a timer known enabled in the backup is enabled.
+            // Disabled stays disabled; unknown (null) is restored
+            // not enabled instead of being silently switched on.
+            if (t.enabled !== true) continue;
             const en = await run('systemctl', ['--user', 'enable', '--now', `${t.unitBase}.timer`], { timeoutMs: 15000 });
             if (en.code !== 0) importProblems.push(`${t.unitBase} (written but enabling failed)`);
           }
@@ -640,7 +846,9 @@ function createService({ home, dataDir, run, now = () => Date.now(),
           extra += ` Imported ${written.length} of ${p.payload.timersToAdd.length} timer(s).`;
         }
       }
-      return { ok: true, message: `Done. Previous crontab backed up to ${backup}.${extra}` };
+      return { ok: true, message: backup
+        ? `Done. Previous crontab backed up to ${backup}.${extra}`
+        : `Done.${extra}` };
     }
     if (kind.startsWith('timer-')) {
       const unitBase = p.payload.unitBase || p.payload.entry.unitBase;
@@ -650,8 +858,10 @@ function createService({ home, dataDir, run, now = () => Date.now(),
         try { return await readUnitFile(f); }
         catch (e) { if (e && e.code === 'ENOENT') return ''; throw e; }
       };
-      const [curTimer, curService] = await Promise.all([readOrEmpty(timerPath), readOrEmpty(servicePath)]);
-      if (sha(curTimer + '\0' + curService) !== p.baseFingerprint) {
+      const notifyTemplatePath = path.join(userUnitDir, core.NOTIFY_TEMPLATE_UNIT);
+      const [curTimer, curService, curNotifyTemplate] = await Promise.all([
+        readOrEmpty(timerPath), readOrEmpty(servicePath), readOrEmpty(notifyTemplatePath)]);
+      if (sha(curTimer + '\0' + curService + '\0' + curNotifyTemplate) !== p.baseFingerprint) {
         throw err('That timer changed after the preview was shown, so nothing was written. Refresh and review the change again.');
       }
       if (kind === 'timer-create' || kind === 'timer-update') {
@@ -668,10 +878,34 @@ function createService({ home, dataDir, run, now = () => Date.now(),
         }
         await writeTimerPair(unitBase, p.payload.timerText, p.payload.serviceText,
           curTimer, curService);
+        if (p.payload.notifyTemplateText && !curNotifyTemplate) {
+          try {
+            await atomicWrite(notifyTemplatePath, p.payload.notifyTemplateText);
+            const back = await fsp.readFile(notifyTemplatePath, 'utf8').catch(() => null);
+            if (back !== p.payload.notifyTemplateText) {
+              throw err('The failure-notification template unit could not be verified after writing it.');
+            }
+          } catch (e) {
+            // Roll the pair back too: a timer pointing at a missing
+            // notification template must not be left claiming success.
+            await writeTimerPair(unitBase, curTimer, curService,
+              p.payload.timerText, p.payload.serviceText).catch(() => {});
+            if (!curTimer) {
+              await fsp.unlink(timerPath).catch(() => {});
+              await fsp.unlink(servicePath).catch(() => {});
+            }
+            throw e;
+          }
+        }
         await daemonReload();
         if (p.payload.enableAfter) {
           const r = await run('systemctl', ['--user', 'enable', '--now', `${unitBase}.timer`], { timeoutMs: 15000 });
           if (r.code !== 0) throw err(`Timer files were written and reloaded, but enabling failed: ${(r.err || '').trim().slice(0, 200)}`);
+          const check = await run('systemctl', ['--user', 'is-enabled', `${unitBase}.timer`], { timeoutMs: 8000 });
+          const observed = (check.out || '').trim();
+          if (!['enabled', 'enabled-runtime'].includes(observed)) {
+            throw err(`Timer files were written and systemd reported enabling success, but ${unitBase}.timer is now "${observed || 'unknown'}", not enabled. Refresh to see its current status.`);
+          }
           return { ok: true, message: `Timer ${unitBase} created, enabled and started.` };
         }
         if (wasActive) {
@@ -725,7 +959,10 @@ function createService({ home, dataDir, run, now = () => Date.now(),
         const matches = p.payload.enabled
           ? ['enabled', 'enabled-runtime'].includes(observed)
           : observed === 'disabled';
-        if (observed && !matches) {
+        if (!observed) {
+          throw err(`systemd reported success, but CronForge could not verify the new state of ${unitBase}.timer. Refresh to see its current status before relying on it.`);
+        }
+        if (!matches) {
           throw err(`systemd reported success, but ${unitBase}.timer is now "${observed}", not ${p.payload.enabled ? 'enabled' : 'disabled'}. Refresh to see its current status.`);
         }
         return { ok: true, message: p.payload.enabled ? `Timer ${unitBase} enabled and started.` : `Timer ${unitBase} disabled and stopped.` };
@@ -759,11 +996,22 @@ function createService({ home, dataDir, run, now = () => Date.now(),
   async function exportData() {
     const snap = await snapshot();
     const data = core.buildExport({ cronEntries: snap.cronEntries,
-      timers: snap.timers, cronOtherLines: snap.cronOtherLines });
+      timers: snap.timers, cronOtherLines: snap.cronOtherLines,
+      cronEnv: snap.cronEnv });
     if (snap.cronTruncatedCount) {
       data.skipped.push({ kind: 'cron',
         label: `${snap.cronTruncatedCount} more cron schedules`,
         reason: 'beyond the 5,000 schedules CronForge lists, so they were left out of this backup' });
+    }
+    if (snap.timersTruncatedCount) {
+      data.skipped.push({ kind: 'timer',
+        label: `${snap.timersTruncatedCount} more systemd timers`,
+        reason: 'beyond the 1,000 timer files CronForge lists, so they were left out of this backup' });
+    }
+    if (snap.externalTimers && snap.externalTimers.length) {
+      data.skipped.push({ kind: 'timer',
+        label: `${snap.externalTimers.length} external systemd timer(s)`,
+        reason: 'managed outside your user unit folder and read-only here, so they are not part of this backup' });
     }
     return JSON.stringify(data, null, 2);
   }

@@ -150,7 +150,7 @@ test('import never overwrites a timer created after the preview', async () => {
 
 test('extra unit directives block edit and are skipped on export, not dropped', async () => {
   const { home, unitDir, dataDir } = makeHome();
-  writePair(unitDir, 'custom', 'OnCalendar=weekly\n', 'Environment=FOO=bar\n');
+  writePair(unitDir, 'custom', 'OnCalendar=weekly\n', 'Environment=FOO=%h\n');
   const service = createService({ home, dataDir, run: fakeRun({}) });
   const snap = await service.snapshot();
   assert.ok(snap.timers[0].extraDirectives.length >= 2);
@@ -201,5 +201,5 @@ test('renderer guards: confirm double-open, honest next-run wording', () => {
   assert.match(app, /if enabled \(status unknown\)/);
   assert.match(app, /systemd reports the exact time/);
   assert.match(app, /timersTruncatedCount/);
-  assert.match(app, /randomizedDelaySec: editing/);
+  assert.match(app, /randomizedDelaySec: Number\(\$\('#fDelay'\)\.value\)/);
 });

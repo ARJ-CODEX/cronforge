@@ -71,21 +71,27 @@ function killTree(child, signal) {
    SIGKILL survivors and wait again, so a confirmed exit leaves no
    zombie/orphaned processes or grandchildren. */
 async function killChildrenAndWait(children, { termMs = 1500, killMs = 700 } = {}) {
-  const list = [...children].filter(c => c && c.exitCode == null && !c.__backLawExited);
-  if (!list.length) { children.clear(); return; }
+  // A signal-killed child has exitCode null and signalCode set; the
+  // old filter treated it as alive, waited out both timeouts and
+  // signalled a dead pid. An 'error' event likewise does not prove
+  // exit. Survivors after SIGKILL stay tracked (not cleared) so the
+  // quit sweep can signal them again instead of orphaning them.
+  const isExited = c => c.__backLawExited || c.exitCode != null || c.signalCode != null;
+  const list = [...children].filter(c => c && !isExited(c));
+  for (const c of [...children]) if (isExited(c)) children.delete(c);
+  if (!list.length) return 0;
   const exited = list.map(c => new Promise(resolve => {
-    if (c.exitCode != null) return resolve();
+    if (isExited(c)) return resolve();
     const done = () => { c.__backLawExited = true; resolve(); };
     c.once('exit', done);
     c.once('close', done);
-    c.once('error', done);
   }));
   for (const c of list) killTree(c, 'SIGTERM');
   await Promise.race([
     Promise.all(exited),
     new Promise(r => setTimeout(r, termMs)),
   ]);
-  const survivors = list.filter(c => !c.__backLawExited && c.exitCode == null);
+  const survivors = list.filter(c => !isExited(c));
   for (const c of survivors) killTree(c, 'SIGKILL');
   if (survivors.length) {
     await Promise.race([
@@ -93,7 +99,12 @@ async function killChildrenAndWait(children, { termMs = 1500, killMs = 700 } = {
       new Promise(r => setTimeout(r, killMs)),
     ]);
   }
-  children.clear();
+  let remaining = 0;
+  for (const c of list) {
+    if (isExited(c)) children.delete(c);
+    else remaining++;
+  }
+  return remaining;
 }
 
 function installBackLaw({ app, dialog, ipcMain, appName, getRunning, runningDetail, cleanup, isTrustedSender }) {

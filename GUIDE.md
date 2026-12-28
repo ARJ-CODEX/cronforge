@@ -1,6 +1,6 @@
 # CronForge User Guide
 
-Version 1.0.5. Download: https://github.com/ARJ-CODEX/cronforge/releases
+Version 1.0.13. Download: https://github.com/ARJ-CODEX/cronforge/releases
 
 CronForge — FORGE scheduler manager for Ubuntu and Linux.
 Official GitHub: https://github.com/ARJ-CODEX — repository: https://github.com/ARJ-CODEX/cronforge
@@ -23,11 +23,27 @@ Choose New schedule, keep the type on Cron, give the job a name, a five-field sc
 
 ## Creating and editing systemd timers
 
-Choose the systemd timer type. The timer name becomes the unit name (lowercase letters, numbers and hyphens). The schedule uses systemd calendar syntax such as daily, *-*-* 02:30:00 or Mon *-*-* 09:00:00. The program must be an absolute path with plain arguments, because a systemd service does not run through a shell. CronForge writes the .timer and .service files in your user unit folder, asks systemd to reload, and enables new timers.
+Choose the systemd timer type. The timer name becomes the unit name (lowercase letters, numbers and hyphens). The schedule uses systemd calendar syntax such as daily, *-*-* 02:30:00 or Mon *-*-* 09:00:00. A stepped value needs an explicit starting value (0/2 for every two hours from 00:00, 1/2 for odd days); systemd rejects */2, so CronForge refuses it before writing anything, and lists and ranges such as *-*-1,15 or *-*-* 09..17:00:00 are computed exactly. The program must be an absolute path with plain arguments, because a systemd service does not run through a shell. CronForge writes the .timer and .service files in your user unit folder, asks systemd to reload, and enables new timers.
+
+## Health view: next 30 days, collisions and schedule health
+
+The Health view counts every enabled schedule CronForge can compute exactly over the next 30 days, day by day, and lists every minute where two or more schedules start together (a collision), so heavy jobs can be spread out by moving a minute or giving a timer a randomized delay. Disabled schedules, @reboot jobs and systemd calendar forms whose exact times only systemd reports are counted separately and disclosed, never silently included or dropped; a very frequent schedule that hits the per-schedule run cap is named, and its later runs are not counted. Below the calendar, the health check scores your schedules and lists findings most serious first: a timer whose last run failed, a schedule that can never occur, missed-run risk, a frequent cron job with no overlap lock, no failure notification or log, a program cron must find through its minimal PATH, duplicate jobs, and environment problems. Every finding says how to fix it.
+
+## Missed runs and failure notification
+
+Cron does not catch up missed runs: if the computer is off at a job's scheduled time, that run is skipped. A systemd timer with Persistent enabled runs missed jobs at next login instead; the editor switch is on by default for new timers, and the Health view warns about timers with it off and about infrequent cron jobs at risk. Turn on "Notify me if this fails" in the editor and a failed job shows a desktop notification even while CronForge is closed: cron jobs carry a visible notification wrapper in the exact preview, and timers use a shared cronforge-notify@.service template unit in your user unit folder, created once and never overwritten if it already exists with different content. The cron wrapper points notify-send at your desktop session bus, because cron's minimal environment does not carry it, and the job's real exit code is preserved. Notification needs /usr/bin/notify-send (the libnotify-bin package); CronForge refuses to enable it when that helper is missing instead of silently never notifying, and the Health view warns if it later disappears. Timer cards also show the last run time and whether it succeeded or failed, straight from systemd, and a banner appears when a timer failed on its last run.
+
+## Environment editor
+
+The Environment view lists the environment assignments in your crontab (PATH, SHELL, MAILTO, TZ, LANG and any others), how many schedules below each one it reaches, and lets you add, edit and delete them with the same exact-preview confirmation as schedules. A new assignment is added at the top of the crontab so it reaches every schedule below it; an edit keeps its position, because an assignment only affects jobs below it. Values are plain only (no $, quotes or %, which cron and systemd would expand), PATH entries must be absolute folders, and MAILTO empty means no failure mail. Do not store secrets here unless you accept they sit in your crontab in plain text: backups only carry PATH, SHELL, HOME, MAILTO, LANG, LC_ALL, TZ, CRON_TZ, USER and LOGNAME, and any other assignment is listed as skipped in a backup instead of copying its value into a file. Systemd timers have their own per-timer environment field in the schedule editor (one NAME=value per line, maximum 32), stored as Environment= lines in the service file and carried in backups. Note that Run now for a cron job still uses cron's minimal environment and does not reproduce crontab assignments.
+
+## Overlap lock
+
+A frequent cron job can pile up copies of itself when one run takes longer than the interval. Turn on "Prevent overlapping runs (lock)" in the editor: the command is wrapped, visibly in the exact preview, with /usr/bin/flock so a second start while the first still runs exits at once instead of running twice. The lock file lives in your home folder, not a shared temporary folder. A command with a # comment, an unfinished quote or expansion, or a trailing & cannot be wrapped safely and is refused with the reason; a literal # inside quotes or ${...} is fine. A systemd timer already prevents overlapping runs of itself, so timers need no lock. The locked-backup template starts from this pattern.
 
 ## Templates
 
-Daily backup, weekly cleanup, hourly check and a custom starting point. A template only fills in the editor; nothing is created until you review the paths, see the exact preview and confirm. Always edit template paths to match your own folders.
+Daily backup, weekly cleanup, hourly check, a locked backup with no overlap, a failure-alert check, a catch-up daily task and a custom starting point. A template only fills in the editor; nothing is created until you review the paths, see the exact preview and confirm. Always edit template paths to match your own folders.
 
 ## Enable, disable and delete
 
@@ -43,7 +59,7 @@ For systemd timers, the Logs view shows recent user-journal entries for the pair
 
 ## Backup, export and import
 
-Before every crontab change, your previous crontab is copied to the CronForge backups folder under ~/.local/share/cronforge/backups. Timer files are backed up there too. Export produces a JSON backup of your schedules that you can save or copy; a hand-written entry CronForge validation cannot restore is listed inside the backup under skipped with its reason, instead of making the whole backup unimportable; the same applies to invalid or unrecognized crontab lines and environment assignments (such as PATH=), which are preserved in your crontab itself, disclosed in the Schedules view, and listed as skipped in exports rather than silently omitted. Import validates every entry, skips duplicates, never overwrites existing schedules (including one created after the preview), restores a timer that was disabled as disabled, and shows the full list of exact lines and files before anything is written. A hand-written timer whose unit files contain directives CronForge cannot represent is refused for editing and listed as skipped in exports instead of silently losing those directives.
+Before every crontab change, your previous crontab is copied to the CronForge backups folder under ~/.local/share/cronforge/backups. Timer files are backed up there too. Export produces a JSON backup of your schedules that you can save or copy, including timer environment, failure-notification and randomized-delay settings and the allowlisted crontab environment assignments named in the Environment section; a hand-written entry CronForge validation cannot restore is listed inside the backup under skipped with its reason, instead of making the whole backup unimportable; the same applies to invalid or unrecognized crontab lines and environment assignments outside the backup allowlist, which are preserved in your crontab itself, shown in the Environment view, and listed as skipped in exports rather than silently omitted or copied with a possible secret value. Import validates every entry, skips duplicates, never overwrites existing schedules (including one created after the preview), restores a timer that was disabled as disabled, and shows the full list of exact lines and files before anything is written. A hand-written timer whose unit files contain directives CronForge cannot represent is refused for editing and listed as skipped in exports instead of silently losing those directives. Keep the backup file private: commands and per-timer environment values are included exactly as written, so anything secret inside them travels with the file.
 
 ## Safety rules
 

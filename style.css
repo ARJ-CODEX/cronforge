@@ -3,7 +3,7 @@
 :root{
   --bg:#0a0908; --bg2:#141110; --panel:#1b1714; --panel2:#221c17;
   --line:#3a2f24; --text:#f3e9d2; --muted:#c9b48c; --gold:#e8b93c; --gold2:#f7d774;
-  --red:#e0231c; --red2:#ff4a3d; --ok:#7fc96b; --radius:16px;
+  --red:#e0231c; --red2:#d92318; --ok:#7fc96b; --radius:16px;
   --shadow:0 18px 44px rgba(0,0,0,.55);
 }
 html,body{margin:0;padding:0;background:radial-gradient(1100px 620px at 85% -10%,#2b1d10 0,var(--bg) 55%);color:var(--text);
@@ -43,9 +43,9 @@ h1{margin:0;font-size:30px;line-height:1.15;overflow-wrap:break-word}
   color:var(--text);cursor:pointer;font-weight:600;transition:transform .16s ease,background .16s ease,border-color .16s ease}
 .btn:hover{transform:translateY(-1px);border-color:var(--gold)}
 .btn:active{transform:translateY(0)}
-.btn.primary{background:linear-gradient(135deg,var(--red2),var(--red) 55%,#8f120d);border-color:#ff7a6e;color:#fff8ec;
+.btn.primary{background:linear-gradient(135deg,var(--red2),#c41e15 55%,#8f120d);border-color:#ff7a6e;color:#fff8ec;
   box-shadow:0 8px 22px rgba(224,35,28,.35)}
-.btn.gold{background:linear-gradient(135deg,var(--gold2),var(--gold) 55%,#9a7414);border-color:var(--gold2);color:#241a05}
+.btn.gold{background:linear-gradient(135deg,var(--gold2),var(--gold) 55%,#b8891a);border-color:var(--gold2);color:#241a05}
 .btn.ghost{background:transparent}
 .btn.small{min-height:44px;padding:8px 14px;font-size:15px}
 .btn.danger{border-color:#7a1d18;color:#ffb3ab}
@@ -178,7 +178,7 @@ select,input[type="text"],input[type="search"],textarea{max-width:100%}
 .back-law-keep{min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;
   background:transparent;color:#ffd977;border:1px solid #e8b33c;font:inherit;font-weight:600}
 .back-law-discard{min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;
-  background:linear-gradient(160deg,#ff4d55,#b3001b);color:#fff;border:1px solid #ff8a90;
+  background:linear-gradient(160deg,#d92318,#b3001b);color:#fff;border:1px solid #ff8a90;
   font:inherit;font-weight:700;box-shadow:inset 0 1px 0 rgba(255,255,255,.35)}
 
 /* A.R.J links: GitHub, apps home, donate */
@@ -211,4 +211,14 @@ main{min-height:0;overflow-y:auto;padding-bottom:32px;scrollbar-gutter:stable}
 
 @media(min-width:861px){:root{--arj-strip:0px}}
 body:has(#drawer.open){--arj-strip:0px}
-body:has(#drawer.open)
+
+/* Health view: 30-day calendar, collisions, findings (1.0.6) */
+.day-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:12px}
+.day-card{background:linear-gradient(165deg,var(--panel2),var(--panel) 60%);border:1px solid var(--line);
+  border-radius:var(--radius);padding:14px;min-width:0;overflow-wrap:anywhere}
+.day-card.has-collision{border-color:#7a1d18}
+.day-card h3{margin:0 0 4px;font-size:16px;color:var(--gold2);overflow-wrap:anywhere}
+.issue-error{border-color:#7a1d18}
+.issue-warning{border-color:#6b5326}
+input[type="number"]{width:100%;min-height:48px;padding:11px 14px;border-radius:12px;
+  border:1px solid var(--line);background:#0d0b09;color:var(--text);max-width:100%}

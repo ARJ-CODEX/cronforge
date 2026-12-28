@@ -1,5 +1,5 @@
 'use strict';
-/* Bounded child-process runner by A.R.J.
+/* Bounded child-process runner. Owner: A.R.J.
    Lesson (GameBoostForge audit, 2026-12-17): settling only on 'close'
    hangs forever when a grandchild inherits the stdout/stderr pipes and
    outlives its parent, and killing only the direct child orphans that

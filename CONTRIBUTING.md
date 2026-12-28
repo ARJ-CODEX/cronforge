@@ -1,6 +1,6 @@
 # Contributing to CronForge
 
-CronForge is owned and authored by A.R.J. Official repository: https://github.com/ARJ-CODEX/cronforge
+Owner and author: A.R.J. Official repository: https://github.com/ARJ-CODEX/cronforge
 
 ## Reporting bugs
 

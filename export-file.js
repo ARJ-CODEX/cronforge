@@ -1,5 +1,5 @@
 'use strict';
-/* Atomic export-to-file by A.R.J.
+/* Atomic export-to-file. Owner: A.R.J.
    Writing straight to the chosen path truncates an existing backup
    before the new content is safely on disk: a storage-full failure then
    destroys the old backup and leaves a partial file that looks like an

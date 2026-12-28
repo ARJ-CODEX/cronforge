@@ -104,7 +104,7 @@ test('invalid and environment crontab lines survive every mutation verbatim', ()
   }
 });
 
-test('export lists invalid/environment lines as skipped, without their raw text', async () => {
+test('export carries allowlisted env, lists other env/invalid lines as skipped, no secret', async () => {
   const { home, dataDir } = makeHome();
   const state = { cronText: 'PATH=/opt/bin\nSECRET_TOKEN=abc123\n*/0 * * * * /bin/true\n0 9 * * * /bin/true\n' };
   const svc = createService({ home, dataDir, run: fakeRun(state) });
@@ -114,9 +114,10 @@ test('export lists invalid/environment lines as skipped, without their raw text'
   assert.ok(!exported.includes('abc123'), 'secret value leaked into backup');
   const data = JSON.parse(exported);
   assert.equal(data.cron.length, 1);
-  assert.equal(data.skipped.length, 3);
-  assert.match(data.skipped[0].label, /PATH= assignment/);
-  assert.match(data.skipped[2].label, /crontab line 3/);
+  assert.deepEqual(data.cronEnv, [{ name: 'PATH', value: '/opt/bin' }]);
+  assert.equal(data.skipped.length, 2);
+  assert.match(data.skipped[0].label, /SECRET_TOKEN= assignment/);
+  assert.match(data.skipped[1].label, /crontab line 3/);
 });
 
 test('orphan CronForge name comments cannot rename the next entry', () => {
@@ -250,7 +251,8 @@ test('timer toggle verifies the resulting state; indeterminate is-active is disc
 
 test('renderer/main disclose other lines and cap import reads', () => {
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  assert.match(app, /cronOtherCount/);
+  assert.match(app, /cronInvalidCount/);
+  assert.match(app, /cronEnv/);
   assert.match(app, /cronTruncatedCount/);
   assert.match(app, /unescaped % is refused/);
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');

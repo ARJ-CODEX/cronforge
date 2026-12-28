@@ -191,7 +191,7 @@ test('parseListTimers extracts timer/service pairs only', () => {
 
 /* ---------- templates, import/export, filter ---------- */
 test('templates are valid and complete', () => {
-  assert.equal(core.TEMPLATES.length, 4);
+  assert.equal(core.TEMPLATES.length, 7);
   for (const t of core.TEMPLATES) {
     assert.ok(core.isValidCronExpression(t.schedule), t.id);
     assert.ok(core.validateOnCalendar(t.onCalendar), t.id);
