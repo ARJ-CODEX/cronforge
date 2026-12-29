@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.14 — 2026-12-29
+
+- Fixed Linux `.deb` install permissions: installed directories are now 755, files 644 and executables 755, so normal (non-root) users can launch CronForge without "Permission denied".
+
 ## 1.0.13
 
 - The recursive-deletion guard tokenises shell operators glued to words, so `rm -rf /;…`, `true&&rm -rf /`, `(rm -rf /)`, `$(rm -rf /)`, `rm${IFS}-rf${IFS}/` and brace-expanded targets are refused while local folders such as `./build` stay allowed.

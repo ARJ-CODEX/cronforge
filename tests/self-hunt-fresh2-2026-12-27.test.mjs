@@ -268,12 +268,12 @@ test('renderer caps long lists, guards env delete, warns on backup secrets', () 
   assert.match(main, /resolveHelperCommand\('\/usr\/bin\/flock'\)/);
 });
 
-test('version 1.0.13 everywhere and credit text absent', () => {
+test('version 1.0.14 everywhere and credit text absent', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.0.13');
+  assert.equal(pkg.version, '1.0.14');
   for (const file of ['README.md', 'GUIDE.md', 'CHANGELOG.md',
     'RELEASE_NOTES.md', 'app.js']) {
-    assert.ok(fs.readFileSync(path.join(root, file), 'utf8').includes('1.0.13'), file);
+    assert.ok(fs.readFileSync(path.join(root, file), 'utf8').includes('1.0.14'), file);
   }
   for (const file of ['index.html', 'app.js', 'README.md', 'GUIDE.md',
     'CHANGELOG.md', 'RELEASE_NOTES.md', 'package.json']) {

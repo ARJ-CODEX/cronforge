@@ -535,12 +535,12 @@ test('templates carry lock/notify/persistent and stay valid', () => {
   for (const t of core.TEMPLATES) assert.ok(app.includes(`id:'${t.id}'`), t.id);
 });
 
-test('version 1.0.13 everywhere, guide covers new features, credit text absent', () => {
+test('version 1.0.14 everywhere, guide covers new features, credit text absent', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.0.13');
+  assert.equal(pkg.version, '1.0.14');
   for (const file of ['README.md', 'GUIDE.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'app.js']) {
     const text = fs.readFileSync(path.join(root, file), 'utf8');
-    assert.ok(text.includes('1.0.13'), file);
+    assert.ok(text.includes('1.0.14'), file);
   }
   const guide = fs.readFileSync(path.join(root, 'GUIDE.md'), 'utf8');
   const guideJs = fs.readFileSync(path.join(root, 'guide.js'), 'utf8');

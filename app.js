@@ -704,7 +704,7 @@ function proView() {
 
 function aboutView() {
   return `<div class="prose">
-    <h3>CronForge 1.0.13</h3>
+    <h3>CronForge 1.0.14</h3>
     <p>A friendly scheduler manager for Ubuntu and Linux desktops: your personal crontab and systemd user timers, with plain-English explanations, exact previews before every write, and automatic backups.</p>
     <p>Owner and author: <strong>A.R.J</strong>. FORGE brand.</p>
     <h3>Safety summary</h3>

@@ -71,7 +71,8 @@
         }
       ]
     },
-    "productName": "CronForge"
+    "productName": "CronForge",
+    "afterPack": "scripts/after-pack.js"
   },
   "description": "CronForge: friendly scheduler manager for user crontab entries and systemd user timers on Ubuntu and Linux, with missed-run catch-up, failure notifications, a 30-day collision calendar, an environment editor, overlap locks and a schedule health check.",
   "desktopName": "CronForge",
@@ -85,9 +86,9 @@
   "private": true,
   "scripts": {
     "benchmark": "node tools/benchmark.mjs",
-    "dist:linux": "electron-builder --linux AppImage deb --x64",
+    "dist:linux": "umask 022 && electron-builder --linux AppImage deb --x64",
     "start": "electron .",
     "test": "node --test tests/*.test.mjs"
   },
-  "version": "1.0.13"
+  "version": "1.0.14"
 }
